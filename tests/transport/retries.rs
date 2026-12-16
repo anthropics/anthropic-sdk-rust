@@ -296,3 +296,22 @@ fn an_error_status_is_not_retryable_after_a_streamed_body() {
     assert!(!err.is_retryable(), "{err:?}");
     assert_eq!(mock.requests().len(), 1);
 }
+
+#[test]
+fn an_exhausted_retry_reports_only_the_final_request_id() {
+    for last_id in [Some("req_last"), None] {
+        let (mock, sleep) = (MockHttpClient::new(), InstantSleep::new());
+        mock.push_response(response(
+            503,
+            &[(REQUEST_ID_HEADER, "req_first")],
+            ERROR_BODY,
+        ));
+        let headers = last_id.map(|id| (REQUEST_ID_HEADER, id));
+        mock.push_response(response(529, headers.as_slice(), ERROR_BODY));
+
+        let error = block_on(call(&client_on(&mock, &sleep, 1))).expect_err("both attempts failed");
+        assert_eq!(mock.requests().len(), 2);
+        assert_eq!(status_of(&error), Some(529));
+        assert_eq!(error.request_id(), last_id);
+    }
+}
