@@ -3,7 +3,10 @@
 
 use super::*;
 
-pub use crate::helpers::messages::parsed::{OutputError, ParsedMessage};
+pub use crate::helpers::messages::{
+    parsed::{OutputError, ParsedMessage},
+    tool_runner::{RunnableTool, ToolCall, ToolRunner},
+};
 
 /// Returned by [`Messages::create`].
 ///

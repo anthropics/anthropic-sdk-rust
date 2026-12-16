@@ -20,3 +20,4 @@ mod round_trips;
 mod stream;
 mod support;
 mod test_doubles;
+mod tool_runner;
