@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use crate::{
     CallError,
     resources::beta::messages::Messages,
+    transport::BoxError,
     types::beta::messages::{
         BetaContentBlock, BetaMessage, BetaMessageParam, BetaStopReason, BetaTool,
         BetaToolResultBlockParam, BetaToolResultBlockParamContent, BetaToolUseBlock,
@@ -38,7 +39,7 @@ impl Messages {
     ///
     /// # async fn run(client: anthropic::Client) -> anthropic::Result<()> {
     /// let weather = BetaRunnableTool::for_type("get_weather", |call: BetaToolCall<Place>| async move {
-    ///     Ok::<_, std::convert::Infallible>(format!("It is raining in {}.", call.input.city))
+    ///     Ok(format!("It is raining in {}.", call.input.city))
     /// });
     /// let question = BetaMessageParam::user("Should I take an umbrella in Paris today?");
     /// let params = MessageCreateParams::new(Model::ClaudeOpus5_5, [question], 1024);
@@ -125,6 +126,12 @@ impl BetaToolRunner {
     /// [`create`](crate::resources::beta::messages::Messages::create). The runner does not change
     /// after an error, so calling `try_next` again sends the same request and does not run the
     /// tools twice.
+    ///
+    /// # Cancel safety
+    ///
+    /// The runner changes only when `try_next` returns. If you drop its future while the tools of a
+    /// reply run, that reply is lost, and the next call sends the same request again. Tools that
+    /// had started may then run a second time, for the new reply.
     pub async fn try_next(&mut self) -> Result<Option<BetaMessage>, CallError> {
         let limit_reached = self
             .max_iterations
@@ -136,7 +143,6 @@ impl BetaToolRunner {
         let reply = call
             .add_to_header(crate::dispatch::HELPER_HEADER, "BetaToolRunner")
             .await?;
-        self.iterations += 1;
 
         let results = if matches!(reply.stop_reason, Some(BetaStopReason::ToolUse)) {
             let calls = reply.last_attempt().iter().filter_map(|block| match block {
@@ -151,6 +157,7 @@ impl BetaToolRunner {
             reply.stop_reason,
             Some(BetaStopReason::PauseTurn | BetaStopReason::Compaction)
         );
+        self.iterations += 1;
         if results.is_empty() && !resume {
             self.finished = true;
             return Ok(Some(reply));
@@ -210,10 +217,15 @@ impl fmt::Debug for BetaToolRunner {
 /// A tool that a [`BetaToolRunner`] runs for the model: its definition, and an async function that
 /// answers each call.
 ///
-/// The function returns `Ok` with the content of the `tool_result` block, or `Err` with an error
-/// whose text the runner sends to the model in a `tool_result` block with `is_error` set. A
-/// failure inside a tool is not a failure of the runner. An input that does not match the type of
-/// the tool is answered the same way, without calling the function.
+/// The function returns `Ok` with the content of the `tool_result` block, or `Err` with a
+/// [`BoxError`]. The runner sends `Error: ` and the text of the error to the model, in a
+/// `tool_result` block with `is_error` set. A failure inside a tool is not a failure of the runner.
+/// An input that does not match the type of the tool is answered the same way, without calling the
+/// function.
+///
+/// Because the error type is fixed, `?` works in the function on any error that converts into a
+/// [`BoxError`], as the errors of the standard library, `String` and `&str` do. To send text of
+/// your own, return `Err("text".into())`.
 #[derive(Clone)]
 pub struct BetaRunnableTool {
     definition: BetaTool,
@@ -230,16 +242,15 @@ impl BetaRunnableTool {
     ///
     /// let schema = BetaToolInputSchema::from_raw(serde_json::json!({ "type": "object" }));
     /// let clock = BetaRunnableTool::new(BetaTool::new("clock", schema), |_call: BetaToolCall| async {
-    ///     Ok::<_, std::convert::Infallible>("12:00")
+    ///     Ok("12:00")
     /// });
     /// assert_eq!(clock.definition().name, "clock");
     /// ```
-    pub fn new<F, Fut, C, E>(definition: BetaTool, run: F) -> Self
+    pub fn new<F, Fut, C>(definition: BetaTool, run: F) -> Self
     where
         F: Fn(BetaToolCall) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<C, E>> + Send + 'static,
+        Fut: Future<Output = Result<C, BoxError>> + Send + 'static,
         C: Into<BetaToolResultBlockParamContent>,
-        E: fmt::Display,
     {
         let run = runner_of(run);
         Self { definition, run }
@@ -257,18 +268,17 @@ impl BetaRunnableTool {
     /// }
     ///
     /// let weather = BetaRunnableTool::for_type("get_weather", |call: BetaToolCall<Place>| async move {
-    ///     Ok::<_, std::convert::Infallible>(format!("It is raining in {}.", call.input.city))
+    ///     Ok(format!("It is raining in {}.", call.input.city))
     /// })
     /// .description("The current weather in a city");
     /// ```
     #[cfg(feature = "schemars")]
-    pub fn for_type<T, F, Fut, C, E>(name: impl Into<String>, run: F) -> Self
+    pub fn for_type<T, F, Fut, C>(name: impl Into<String>, run: F) -> Self
     where
         T: DeserializeOwned + schemars::JsonSchema + Send + 'static,
         F: Fn(BetaToolCall<T>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<C, E>> + Send + 'static,
+        Fut: Future<Output = Result<C, BoxError>> + Send + 'static,
         C: Into<BetaToolResultBlockParamContent>,
-        E: fmt::Display,
     {
         let definition = BetaTool::for_type::<T>(name);
         let run = runner_of(run);
@@ -320,19 +330,18 @@ struct ZeroIterations;
 
 /// Wraps the function of a tool: deserializes the input, and turns what the function returns into
 /// a `tool_result` block.
-fn runner_of<T, F, Fut, C, E>(run: F) -> Arc<RunFn>
+fn runner_of<T, F, Fut, C>(run: F) -> Arc<RunFn>
 where
     T: DeserializeOwned + Send + 'static,
     F: Fn(BetaToolCall<T>) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<C, E>> + Send + 'static,
+    Fut: Future<Output = Result<C, BoxError>> + Send + 'static,
     C: Into<BetaToolResultBlockParamContent>,
-    E: fmt::Display,
 {
     Arc::new(move |block: BetaToolUseBlock| -> BoxedResult {
         let input = match block.parse_input::<T>() {
             Ok(input) => input,
             Err(error) => {
-                let result = block.error_result(error.to_string());
+                let result = block.error_result(format!("Error: {error}"));
                 return Box::pin(async move { result });
             }
         };
@@ -341,7 +350,7 @@ where
         Box::pin(async move {
             match output.await {
                 Ok(content) => answer.result(content),
-                Err(error) => answer.error_result(error.to_string()),
+                Err(error) => answer.error_result(format!("Error: {error}")),
             }
         })
     })

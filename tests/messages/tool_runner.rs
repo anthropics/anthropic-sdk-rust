@@ -21,6 +21,7 @@ use anthropic::{
     },
 };
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 fn call(id: &str, name: &str, input: Value) -> BetaContentBlockParam {
     let call = BetaToolUseBlockParam::builder().id(id).name(name);
@@ -33,7 +34,8 @@ fn stopped(text: &str, reason: BetaStopReason) -> BetaMessage {
     reply
 }
 
-/// A runner with a tool named `weather` that counts its calls, and fails for the city "Nowhere".
+/// A runner with a tool named `weather` that counts its calls, and fails for the city "Nowhere" or
+/// without a city.
 fn runner(api: &MockHttpClient, calls: &Arc<AtomicUsize>) -> BetaToolRunner {
     let schema = BetaToolInputSchema::from_raw(json!({
         "type": "object",
@@ -45,11 +47,11 @@ fn runner(api: &MockHttpClient, calls: &Arc<AtomicUsize>) -> BetaToolRunner {
         move |call: BetaToolCall| {
             calls.fetch_add(1, Ordering::SeqCst);
             async move {
-                match call.input["city"].as_str() {
-                    Some("Nowhere") => Err("no such city".to_owned()),
-                    Some(city) => Ok(format!("Rain in {city}.")),
-                    None => Err("no city".to_owned()),
+                let city = call.input["city"].as_str().ok_or("no city")?;
+                if city == "Nowhere" {
+                    return Err("no such city".into());
                 }
+                Ok(format!("Rain in {city}."))
             }
         },
     );
@@ -112,6 +114,7 @@ async fn a_failed_tool_or_an_unknown_tool_becomes_an_error_result() {
         call("toolu_1", "weather", json!({ "city": "Nowhere" })),
         call("toolu_2", "weather", json!(["not", "an", "object"])),
         call("toolu_3", "clock", json!({})),
+        call("toolu_4", "weather", json!({})),
     ]))
     .push_message(BetaMessage::mock("Sorry."));
     let count = Arc::new(AtomicUsize::new(0));
@@ -128,12 +131,17 @@ async fn a_failed_tool_or_an_unknown_tool_becomes_an_error_result() {
             (json!("toolu_1"), json!(true)),
             (json!("toolu_2"), json!(true)),
             (json!("toolu_3"), json!(true)),
+            (json!("toolu_4"), json!(true)),
         ]
     );
-    assert_eq!(results[0]["content"], "no such city");
+    assert_eq!(results[0]["content"], "Error: no such city");
+    let not_an_object = results[1]["content"].as_str().unwrap_or_default();
+    assert!(not_an_object.starts_with("Error: "), "{not_an_object}");
     assert_eq!(results[2]["content"], "Error: Tool 'clock' not found");
+    // An error that `?` returns.
+    assert_eq!(results[3]["content"], "Error: no city");
     // The input that is no object does not reach the function.
-    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(count.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -272,5 +280,48 @@ async fn after_an_error_the_runner_sends_the_same_request_without_running_tools_
     assert_eq!(count.load(Ordering::SeqCst), 1);
     let requests = api.requests();
     assert_eq!(requests[1].json(), requests[2].json());
+    assert!(runner.try_next().await.ok().flatten().is_none());
+}
+
+#[tokio::test]
+async fn a_reply_whose_tools_are_cancelled_does_not_count() {
+    let api = MockHttpClient::new();
+    for _ in 0..2 {
+        api.push_message(BetaMessage::mock([call("toolu_1", "slow", json!({}))]));
+    }
+    let started = Arc::new(Notify::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (tool_started, tool_calls) = (Arc::clone(&started), Arc::clone(&calls));
+    let schema = BetaToolInputSchema::from_raw(json!({ "type": "object" }));
+    // The first call never ends, and the next ones answer at once.
+    let slow = BetaRunnableTool::new(BetaTool::new("slow", schema), move |_call: BetaToolCall| {
+        let first = tool_calls.fetch_add(1, Ordering::SeqCst) == 0;
+        let started = Arc::clone(&tool_started);
+        async move {
+            if first {
+                started.notify_one();
+                std::future::pending::<()>().await;
+            }
+            Ok("Done.")
+        }
+    });
+    let question = BetaMessageParam::user("Go.");
+    let params = MessageCreateParams::new(Model::ClaudeOpus5_5, [question], 1024);
+    let mut runner = (api.client().beta().messages().tool_runner(params))
+        .add_tool(slow)
+        .max_iterations(1);
+
+    tokio::select! {
+        biased;
+        () = started.notified() => {}
+        reply = runner.try_next() => panic!("the tool did not start: {reply:?}"),
+    }
+    let reply = runner.try_next().await.ok().flatten();
+
+    assert!(reply.is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let requests = api.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].json(), requests[1].json());
     assert!(runner.try_next().await.ok().flatten().is_none());
 }

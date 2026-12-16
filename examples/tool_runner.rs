@@ -7,8 +7,6 @@
 //! ANTHROPIC_API_KEY=... cargo run --example tool_runner --features schemars
 //! ```
 
-use std::convert::Infallible;
-
 use anthropic::{
     Client,
     types::{
@@ -29,7 +27,7 @@ async fn main() -> anthropic::Result<()> {
 
     let weather =
         BetaRunnableTool::for_type("get_weather", |call: BetaToolCall<Place>| async move {
-            Ok::<_, Infallible>(format!("It is 14°C and raining in {}.", call.input.city))
+            Ok(format!("It is 14°C and raining in {}.", call.input.city))
         })
         .description("The current weather in a city");
     let question = BetaMessageParam::user("Should I take an umbrella in Paris today?");
