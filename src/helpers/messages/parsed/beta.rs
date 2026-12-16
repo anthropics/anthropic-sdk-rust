@@ -80,7 +80,7 @@ impl beta::BetaMessage {
     }
 
     /// The blocks after the last `fallback` block, or all blocks if there is none.
-    fn last_attempt(&self) -> &[beta::BetaContentBlock] {
+    pub(crate) fn last_attempt(&self) -> &[beta::BetaContentBlock] {
         let mut attempts = self.content.rsplit(|block| block.kind() == "fallback");
         attempts.next().unwrap_or_default()
     }

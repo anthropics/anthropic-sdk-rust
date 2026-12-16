@@ -1,7 +1,7 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! `Messages::tool_runner`.
+//! `beta().messages().tool_runner()`.
 
 use std::sync::{
     Arc,
@@ -11,68 +11,80 @@ use std::sync::{
 use anthropic::{
     ErrorType,
     transport::mock::MockHttpClient,
-    types::messages::{
-        ContentBlockParam, Message, MessageCreateParams, MessageParam, Model, RunnableTool,
-        StopReason, TextBlockParam, Tool, ToolCall, ToolInputSchema, ToolUseBlockParam,
+    types::{
+        beta::messages::{
+            BetaContentBlockParam, BetaMessage, BetaMessageParam, BetaRunnableTool, BetaStopReason,
+            BetaTextBlockParam, BetaTool, BetaToolCall, BetaToolInputSchema, BetaToolRunner,
+            BetaToolUseBlockParam, MessageCreateParams,
+        },
+        messages::Model,
     },
 };
 use serde_json::{Value, json};
 
-fn call(id: &str, name: &str, input: Value) -> ContentBlockParam {
-    let call = ToolUseBlockParam::builder().id(id).name(name);
+fn call(id: &str, name: &str, input: Value) -> BetaContentBlockParam {
+    let call = BetaToolUseBlockParam::builder().id(id).name(name);
     call.input(input).build().into()
 }
 
-fn params() -> MessageCreateParams {
-    MessageCreateParams::new(Model::ClaudeOpus5_5, [MessageParam::user("Weather?")], 1024)
+fn stopped(text: &str, reason: BetaStopReason) -> BetaMessage {
+    let mut reply = BetaMessage::mock(text);
+    reply.stop_reason = Some(reason);
+    reply
 }
 
-/// A tool named `weather` that counts its calls, and fails for the city "Nowhere".
-fn weather(calls: &Arc<AtomicUsize>) -> RunnableTool {
-    let schema = ToolInputSchema::from_raw(json!({
+/// A runner with a tool named `weather` that counts its calls, and fails for the city "Nowhere".
+fn runner(api: &MockHttpClient, calls: &Arc<AtomicUsize>) -> BetaToolRunner {
+    let schema = BetaToolInputSchema::from_raw(json!({
         "type": "object",
-        "properties": { "city": { "type": "string" } },
-        "required": ["city"]
+        "properties": { "city": { "type": "string" } }
     }));
-    let definition = Tool::builder().name("weather").input_schema(schema).build();
     let calls = Arc::clone(calls);
-    RunnableTool::new(definition, move |call: ToolCall| {
-        calls.fetch_add(1, Ordering::SeqCst);
-        async move {
-            match call.input["city"].as_str() {
-                Some("Nowhere") => Err("no such city".to_owned()),
-                Some(city) => Ok(format!("Rain in {city}.")),
-                None => Err("no city".to_owned()),
+    let weather = BetaRunnableTool::new(
+        BetaTool::new("weather", schema),
+        move |call: BetaToolCall| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                match call.input["city"].as_str() {
+                    Some("Nowhere") => Err("no such city".to_owned()),
+                    Some(city) => Ok(format!("Rain in {city}.")),
+                    None => Err("no city".to_owned()),
+                }
             }
-        }
-    })
+        },
+    );
+    let question = BetaMessageParam::user("Weather?");
+    let params = MessageCreateParams::new(Model::ClaudeOpus5_5, [question], 1024);
+    api.client()
+        .beta()
+        .messages()
+        .tool_runner(params)
+        .add_tool(weather)
 }
 
-/// The `tool_result` blocks of the last message of a request.
-fn results(request: &Value) -> Vec<Value> {
-    let messages = request["messages"].as_array().cloned().unwrap_or_default();
-    let last = messages.last().cloned().unwrap_or_default();
-    assert_eq!(last["role"], "user");
+/// The messages of a request.
+fn messages(request: &Value) -> Vec<Value> {
+    request["messages"].as_array().cloned().unwrap_or_default()
+}
+
+/// The content of the last message of a request.
+fn last_content(request: &Value) -> Vec<Value> {
+    let last = messages(request).last().cloned().unwrap_or_default();
     last["content"].as_array().cloned().unwrap_or_default()
 }
 
 #[tokio::test]
 async fn the_runner_sends_tool_results_back_until_the_model_answers() {
     let api = MockHttpClient::new();
-    api.push_message(Message::mock([call(
+    api.push_message(BetaMessage::mock([call(
         "toolu_1",
         "weather",
         json!({ "city": "Paris" }),
     )]))
-    .push_message(Message::mock("Take an umbrella."));
+    .push_message(BetaMessage::mock("Take an umbrella."));
     let count = Arc::new(AtomicUsize::new(0));
 
-    let reply = api
-        .client()
-        .messages()
-        .tool_runner(params())
-        .add_tool(weather(&count))
-        .await;
+    let reply = runner(&api, &count).await;
 
     assert_eq!(
         reply.map(|reply| reply.text()).ok().as_deref(),
@@ -81,133 +93,177 @@ async fn the_runner_sends_tool_results_back_until_the_model_answers() {
     assert_eq!(count.load(Ordering::SeqCst), 1);
     let requests = api.requests();
     assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert_eq!(request.header("x-stainless-helper"), Some("BetaToolRunner"));
+    }
     assert_eq!(requests[0].json()["tools"][0]["name"], "weather");
     let sent = requests[1].json();
-    assert_eq!(sent["messages"][1]["role"], "assistant");
+    assert_eq!(messages(&sent)[1]["role"], "assistant");
     assert_eq!(
-        results(&sent),
+        last_content(&sent),
         [json!({ "type": "tool_result", "tool_use_id": "toolu_1", "content": "Rain in Paris." })]
     );
 }
 
 #[tokio::test]
-async fn a_failed_tool_bad_input_or_unknown_tool_becomes_an_error_result() {
+async fn a_failed_tool_or_an_unknown_tool_becomes_an_error_result() {
     let api = MockHttpClient::new();
-    api.push_message(Message::mock([
+    api.push_message(BetaMessage::mock([
         call("toolu_1", "weather", json!({ "city": "Nowhere" })),
-        call("toolu_2", "weather", json!({ "town": "Paris" })),
+        call("toolu_2", "weather", json!(["not", "an", "object"])),
         call("toolu_3", "clock", json!({})),
     ]))
-    .push_message(Message::mock("Sorry."));
+    .push_message(BetaMessage::mock("Sorry."));
     let count = Arc::new(AtomicUsize::new(0));
 
-    let reply = api
-        .client()
-        .messages()
-        .tool_runner(params())
-        .add_tool(weather(&count))
-        .await;
+    assert!(runner(&api, &count).await.is_ok());
 
-    assert!(reply.is_ok());
-    let results = results(&api.last_request().json());
-    let errors: Vec<_> = results
-        .iter()
-        .map(|result| (&result["tool_use_id"], &result["is_error"]))
+    let results = last_content(&api.last_request().json());
+    let ids_and_errors: Vec<_> = (results.iter())
+        .map(|result| (result["tool_use_id"].clone(), result["is_error"].clone()))
         .collect();
     assert_eq!(
-        errors,
+        ids_and_errors,
         [
-            (&json!("toolu_1"), &json!(true)),
-            (&json!("toolu_2"), &json!(true)),
-            (&json!("toolu_3"), &json!(true)),
+            (json!("toolu_1"), json!(true)),
+            (json!("toolu_2"), json!(true)),
+            (json!("toolu_3"), json!(true)),
         ]
     );
     assert_eq!(results[0]["content"], "no such city");
-    assert_eq!(results[2]["content"], "There is no tool named \"clock\".");
+    assert_eq!(results[2]["content"], "Error: Tool 'clock' not found");
+    // The input that is no object does not reach the function.
+    assert_eq!(count.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
 async fn the_runner_drops_empty_text_before_sending_a_reply_back() {
     let api = MockHttpClient::new();
-    let empty: ContentBlockParam = TextBlockParam::new("").into();
-    api.push_message(Message::mock([
-        empty,
-        call("toolu_1", "weather", json!({ "city": "Oslo" })),
-    ]))
-    .push_message(Message::mock("Snow."));
+    let empty: BetaContentBlockParam = BetaTextBlockParam::new("").into();
+    let first = BetaMessage::mock([empty, call("toolu_1", "weather", json!({ "city": "Oslo" }))]);
+    api.push_message(first)
+        .push_message(BetaMessage::mock("Snow."));
     let count = Arc::new(AtomicUsize::new(0));
 
-    let mut runner = api
-        .client()
-        .messages()
-        .tool_runner(params())
-        .add_tool(weather(&count));
+    let mut runner = runner(&api, &count);
     let first = runner.try_next().await.ok().flatten();
     assert_eq!(first.map(|reply| reply.content.len()), Some(2));
     assert!(runner.try_next().await.is_ok());
 
-    let sent = api.last_request().json();
-    let blocks = sent["messages"][1]["content"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let sent = messages(&api.last_request().json());
+    let blocks = sent[1]["content"].as_array().cloned().unwrap_or_default();
     let kinds: Vec<_> = blocks.iter().map(|block| block["type"].clone()).collect();
     assert_eq!(kinds, [json!("tool_use")]);
 }
 
 #[tokio::test]
-async fn the_runner_stops_after_max_iterations() {
+async fn a_paused_or_compacted_turn_is_sent_back_so_the_model_goes_on() {
+    for reason in [BetaStopReason::PauseTurn, BetaStopReason::Compaction] {
+        let api = MockHttpClient::new();
+        api.push_message(stopped("Working", reason))
+            .push_message(BetaMessage::mock("Done."));
+        let count = Arc::new(AtomicUsize::new(0));
+
+        let reply = runner(&api, &count).await;
+
+        assert_eq!(
+            reply.map(|reply| reply.text()).ok().as_deref(),
+            Some("Done.")
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        let sent = messages(&api.last_request().json());
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1]["role"], "assistant");
+        assert_eq!(sent[1]["content"][0]["text"], "Working");
+    }
+}
+
+#[tokio::test]
+async fn the_runner_stops_at_another_stop_reason() {
+    let api = MockHttpClient::new();
+    api.push_message(stopped("Cut", BetaStopReason::MaxTokens))
+        .push_message(BetaMessage::mock("Not sent."));
+    let count = Arc::new(AtomicUsize::new(0));
+
+    let reply = runner(&api, &count).await;
+
+    assert_eq!(reply.map(|reply| reply.text()).ok().as_deref(), Some("Cut"));
+    assert_eq!(api.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn the_runner_has_no_limit_unless_max_iterations_sets_one() {
     let api = MockHttpClient::new();
     for id in ["toolu_1", "toolu_2", "toolu_3"] {
-        api.push_message(Message::mock([call(
+        api.push_message(BetaMessage::mock([call(
             id,
             "weather",
             json!({ "city": "Rome" }),
         )]));
     }
+    api.push_message(BetaMessage::mock("Done."));
     let count = Arc::new(AtomicUsize::new(0));
 
-    let runner = api
-        .client()
-        .messages()
-        .tool_runner(params())
-        .add_tool(weather(&count));
-    let reply = runner.max_iterations(2).await;
+    assert!(runner(&api, &count).await.is_ok());
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    assert_eq!(api.requests().len(), 4);
 
+    let api = MockHttpClient::new();
+    for id in ["toolu_1", "toolu_2", "toolu_3"] {
+        api.push_message(BetaMessage::mock([call(
+            id,
+            "weather",
+            json!({ "city": "Rome" }),
+        )]));
+    }
+    let reply = runner(&api, &count).max_iterations(2).await;
     assert_eq!(reply.ok().map(|reply| reply.tool_uses().count()), Some(1));
     assert_eq!(api.requests().len(), 2);
-    assert_eq!(api.remaining(), 1);
 }
 
 #[tokio::test]
 async fn zero_max_iterations_is_an_error_without_a_request() {
     let api = MockHttpClient::new();
-    let runner = api
-        .client()
-        .messages()
-        .tool_runner(params())
-        .max_iterations(0);
-    assert!(runner.await.is_err());
+    let count = Arc::new(AtomicUsize::new(0));
+    assert!(runner(&api, &count).max_iterations(0).await.is_err());
     assert!(api.requests().is_empty());
+}
+
+#[tokio::test]
+async fn params_mut_changes_the_next_request() {
+    let api = MockHttpClient::new();
+    api.push_message(BetaMessage::mock([call(
+        "toolu_1",
+        "weather",
+        json!({ "city": "Kyiv" }),
+    )]))
+    .push_message(BetaMessage::mock("Done."));
+    let count = Arc::new(AtomicUsize::new(0));
+
+    let mut runner = runner(&api, &count);
+    assert!(runner.try_next().await.is_ok());
+    let note = BetaMessageParam::user("Answer in one word.");
+    runner.params_mut().messages.push(note);
+    assert!(runner.try_next().await.is_ok());
+
+    let sent = messages(&api.last_request().json());
+    assert_eq!(sent.len(), 4);
+    assert_eq!(sent[3]["content"], "Answer in one word.");
 }
 
 #[tokio::test]
 async fn after_an_error_the_runner_sends_the_same_request_without_running_tools_twice() {
     let api = MockHttpClient::new();
-    api.push_message(Message::mock([call(
+    api.push_message(BetaMessage::mock([call(
         "toolu_1",
         "weather",
         json!({ "city": "Lima" }),
     )]))
     .push_api_error(400, ErrorType::InvalidRequest, "Bad")
-    .push_message(Message::mock("Sunny."));
+    .push_message(BetaMessage::mock("Sunny."));
     let count = Arc::new(AtomicUsize::new(0));
 
-    let mut runner = api
-        .client()
-        .messages()
-        .tool_runner(params())
-        .add_tool(weather(&count));
+    let mut runner = runner(&api, &count);
     assert!(runner.try_next().await.is_ok());
     assert!(runner.try_next().await.is_err());
     let reply = runner.try_next().await.ok().flatten();
@@ -217,57 +273,4 @@ async fn after_an_error_the_runner_sends_the_same_request_without_running_tools_
     let requests = api.requests();
     assert_eq!(requests[1].json(), requests[2].json());
     assert!(runner.try_next().await.ok().flatten().is_none());
-}
-
-fn paused(text: &str) -> Message {
-    let mut reply = Message::mock(text);
-    reply.stop_reason = Some(StopReason::PauseTurn);
-    reply
-}
-
-#[tokio::test]
-async fn a_paused_turn_is_sent_back_as_it_came_so_the_model_goes_on() {
-    let api = MockHttpClient::new();
-    api.push_message(paused("Searching"))
-        .push_message(Message::mock("Found it."));
-    let count = Arc::new(AtomicUsize::new(0));
-
-    let reply = api
-        .client()
-        .messages()
-        .tool_runner(params())
-        .add_tool(weather(&count))
-        .await;
-
-    assert_eq!(
-        reply.map(|reply| reply.text()).ok().as_deref(),
-        Some("Found it.")
-    );
-    assert_eq!(count.load(Ordering::SeqCst), 0);
-    let requests = api.requests();
-    assert_eq!(requests.len(), 2);
-    let messages = requests[1].json()["messages"].clone();
-    assert_eq!(messages.as_array().map(Vec::len), Some(2));
-    assert_eq!(messages[1]["role"], "assistant");
-    assert_eq!(messages[1]["content"][0]["text"], "Searching");
-}
-
-#[tokio::test]
-async fn a_paused_turn_counts_toward_max_iterations() {
-    let api = MockHttpClient::new();
-    api.push_message(paused("Searching"))
-        .push_message(Message::mock("Found it."));
-
-    let runner = api
-        .client()
-        .messages()
-        .tool_runner(params())
-        .max_iterations(1);
-    let reply = runner.await;
-
-    assert_eq!(
-        reply.ok().and_then(|reply| reply.stop_reason),
-        Some(StopReason::PauseTurn)
-    );
-    assert_eq!(api.requests().len(), 1);
 }

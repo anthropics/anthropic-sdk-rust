@@ -3,7 +3,10 @@
 
 use super::*;
 
-pub use crate::helpers::messages::parsed::beta::{BetaOutputError, ParsedBetaMessage};
+pub use crate::helpers::{
+    beta::tool_runner::{BetaRunnableTool, BetaToolCall, BetaToolRunner},
+    messages::parsed::beta::{BetaOutputError, ParsedBetaMessage},
+};
 
 /// Returned by [`Messages::create`].
 ///

@@ -187,6 +187,10 @@ name = "structured_outputs"
 required-features = ["reqwest", "schemars"]
 
 [[example]]
+name = "tool_runner"
+required-features = ["reqwest", "schemars"]
+
+[[example]]
 name = "tools"
 required-features = ["reqwest", "schemars"]
 
