@@ -213,6 +213,34 @@ fn a_copy_takes_the_region_of_its_own_profile() {
 }
 
 #[test]
+fn a_copy_takes_the_fips_setting_of_its_own_profile() {
+    let child = child().env_path("AWS_CONFIG_FILE", "config");
+    child.env("AWS_PROFILE", "dev").run(async || {
+        let config = "[profile dev]\nregion = r\nuse_fips_endpoint = false\n\
+            [profile plain]\nregion = r\n\
+            [profile gov]\nregion = r\nuse_fips_endpoint = true\n";
+        std::fs::write(std::env::var_os("AWS_CONFIG_FILE").unwrap(), config).unwrap();
+        let gov = || Auth::Profile("gov".into());
+
+        let (client, _) = mocked(ClientBuilder::from_env());
+        let copy = client.to_builder().auth(gov());
+        assert_says(&build_error(copy.clone()), &["FIPS", "base_url"]);
+        build(copy.base_url("https://fips.test"));
+
+        let (plain, _) = mocked(client.to_builder().auth(Auth::Profile("plain".into())));
+        assert_says(
+            &build_error(plain.to_builder().auth(gov())),
+            &["FIPS", "base_url"],
+        );
+
+        // An explicit SDK setting still outranks the new profile.
+        let config = SdkConfig::builder().use_fips(false).build();
+        let (client, _) = mocked(ClientBuilder::from_env().sdk_config(&config));
+        build(client.to_builder().auth(gov()));
+    });
+}
+
+#[test]
 fn a_fips_setting_applies_to_the_lookup_of_credentials() {
     let child = child()
         .env("AWS_USE_FIPS_ENDPOINT", "true")

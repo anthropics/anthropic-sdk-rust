@@ -23,7 +23,9 @@ pub(super) struct AwsSettings {
     pub(super) fallback_region: Option<String>,
     /// Used if no other region was set.
     profile_region: Option<String>,
+    /// An explicit SDK setting outranks the FIPS setting found for the current profile.
     pub(super) use_fips: Option<bool>,
+    profile_use_fips: Option<bool>,
     pub(super) identity: Identity,
     /// Whether `auth` was called on this builder, not on the builder of a copied client.
     auth_was_called: bool,
@@ -167,8 +169,8 @@ impl AwsSettings {
             }
             Identity::Finds(profile) => {
                 // The error asks for `base_url`, so it must not come back once that is set.
-                if self.reads_env() && settings.use_fips.is_none() && context.base_url.is_none() {
-                    settings.use_fips = lookup::use_fips(profile.as_deref())?;
+                if !self.ignores_env && settings.use_fips.is_none() && context.base_url.is_none() {
+                    settings.profile_use_fips = lookup::use_fips(profile.as_deref())?;
                 }
                 if let Some(region) = settings.region() {
                     let keyring = Keyring::find(profile.clone(), region);
@@ -198,7 +200,7 @@ impl AwsSettings {
             validate_base_url(base_url, service.base_url_variable)?;
             return Ok(base_url.to_owned());
         }
-        if self.use_fips == Some(true) {
+        if self.use_fips.or(self.profile_use_fips) == Some(true) {
             return Err(ConfigError::missing_setting(
                 "the AWS SDK config, AWS_USE_FIPS_ENDPOINT or the AWS profile asks for a FIPS endpoint; call `base_url` on the builder to set one",
             ));
