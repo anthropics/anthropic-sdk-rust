@@ -20,7 +20,9 @@ pub(super) fn status_of(error_type: &ErrorType) -> Option<u16> {
         ErrorType::Billing => Some(402),
         ErrorType::Permission => Some(403),
         ErrorType::NotFound => Some(404),
-        ErrorType::Conflict => Some(409),
+        ErrorType::Conflict
+        | ErrorType::MemoryPreconditionFailed
+        | ErrorType::MemoryPathConflict => Some(409),
         ErrorType::RateLimit => Some(429),
         ErrorType::Api => Some(500),
         ErrorType::Timeout => Some(504),
@@ -71,4 +73,22 @@ pub(super) fn delay_in_body(_body: &Value) -> Option<Duration> {
 /// Google wraps the error of a streaming method in a list.
 fn google_error(body: &Value) -> &Value {
     &body.get(0).unwrap_or(body)["error"]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "a tripwire: ./scripts/tripwires runs it"]
+    fn tripwire_every_error_type_implies_a_status() {
+        let missing: Vec<_> = ErrorType::values()
+            .iter()
+            .filter(|value| status_of(&ErrorType::from_raw(value)).is_none())
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "ErrorType has values without a status: {missing:?}; add them to `status_of`"
+        );
+    }
 }
