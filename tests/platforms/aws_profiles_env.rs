@@ -241,6 +241,31 @@ fn a_copy_takes_the_fips_setting_of_its_own_profile() {
 }
 
 #[test]
+fn a_region_only_sdk_config_preserves_the_new_profiles_fips_setting() {
+    let child = child().env_path("AWS_CONFIG_FILE", "config");
+    child.env("AWS_PROFILE", "dev").run(async || {
+        let config = "[profile dev]\nregion = r\nuse_fips_endpoint = false\n\
+            [profile gov]\nregion = r\nuse_fips_endpoint = true\n";
+        std::fs::write(std::env::var_os("AWS_CONFIG_FILE").unwrap(), config).unwrap();
+        let sdk = SdkConfig::builder()
+            .region(aws_types::region::Region::new("us-east-1"))
+            .build();
+        assert_eq!(sdk.use_fips(), None);
+        let builder = ClientBuilder::from_env().sdk_config(&sdk);
+        let gov = || Auth::Profile("gov".into());
+        assert_says(
+            &build_error(builder.clone().auth(gov())),
+            &["FIPS", "base_url"],
+        );
+        let (client, _) = mocked(builder);
+        assert_says(
+            &build_error(client.to_builder().auth(gov())),
+            &["FIPS", "base_url"],
+        );
+    });
+}
+
+#[test]
 fn a_fips_setting_applies_to_the_lookup_of_credentials() {
     let child = child()
         .env("AWS_USE_FIPS_ENDPOINT", "true")
