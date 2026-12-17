@@ -38,6 +38,8 @@ async fn the_type_of_an_error_without_status_and_code_decides_its_kind() {
         ("type", "permission_error", 403, false),
         ("type", "not_found_error", 404, false),
         ("type", "conflict_error", 409, false),
+        ("type", "memory_precondition_failed_error", 409, false),
+        ("type", "memory_path_conflict_error", 409, false),
         ("type", "request_too_large", 413, false),
         ("type", "rate_limit_error", 429, true),
         ("type", "api_error", 500, true),

@@ -20,7 +20,9 @@ pub(super) fn status_of(error_type: &ErrorType) -> Option<u16> {
         ErrorType::Billing => Some(402),
         ErrorType::Permission => Some(403),
         ErrorType::NotFound => Some(404),
-        ErrorType::Conflict => Some(409),
+        ErrorType::Conflict
+        | ErrorType::MemoryPreconditionFailed
+        | ErrorType::MemoryPathConflict => Some(409),
         ErrorType::RateLimit => Some(429),
         ErrorType::Api => Some(500),
         ErrorType::Timeout => Some(504),
