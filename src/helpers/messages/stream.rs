@@ -102,7 +102,8 @@ impl<E: MessageEvent> MessageStream<E> {
     /// Returns the message received so far, or `None` before the first event.
     ///
     /// Use it to keep what arrived before the stream failed. The `input` of a tool call is usually
-    /// empty until its `content_block_stop` event.
+    /// empty until its `content_block_stop` event. The message has the same request and workspace
+    /// IDs as the stream.
     #[doc(alias("current_message_snapshot", "snapshot"))]
     #[must_use]
     pub fn message_so_far(&self) -> Option<&E::Message> {
@@ -167,7 +168,19 @@ impl<E: MessageEvent> Stream for MessageStream<E> {
             item => item,
         };
         match &item {
-            Some(Ok(event)) => self.accumulator.push(event),
+            Some(Ok(event)) => {
+                self.accumulator.push(event);
+                if self
+                    .accumulator
+                    .message_so_far()
+                    .is_some_and(|message| wire::response_ids(message).is_none())
+                {
+                    let ids = ResponseIds::of(self.events.headers());
+                    if let Some(message) = self.accumulator.message_so_far_mut() {
+                        wire::set_response_ids(message, || ids);
+                    }
+                }
+            }
             Some(Err(error)) => self.error = Some(copy(error, &self.events)),
             None => {}
         }

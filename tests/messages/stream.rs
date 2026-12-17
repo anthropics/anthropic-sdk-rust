@@ -6,7 +6,7 @@
 use anthropic::{
     StreamError,
     streaming::{AccumulateError, MessageStream},
-    transport::{Body, mock::MockHttpClient},
+    transport::{Body, http, mock::MockHttpClient},
 };
 use futures_util::StreamExt;
 use serde_json::json;
@@ -60,6 +60,38 @@ async fn a_stream_yields_its_events_and_builds_the_message() {
     let message = tokio::spawn(stream.final_message()).await.unwrap().unwrap();
     assert_eq!(message.text(), "It is green");
     assert_eq!(message.request_id(), Some("req_1"));
+}
+
+#[tokio::test]
+async fn a_message_so_far_carries_the_response_ids() {
+    let mut read = stream(frames(&hello())).await;
+    assert!(read.message_so_far().is_none());
+    read.try_next().await.unwrap().unwrap();
+    assert_eq!(read.message_so_far().unwrap().request_id(), Some("req_1"));
+
+    let mock = MockHttpClient::new();
+    let mut response = event_stream(frames(&hello()));
+    response.headers_mut().insert(
+        "anthropic-workspace-id",
+        http::HeaderValue::from_static("wrkspc_1"),
+    );
+    mock.push_response(response);
+    let mut read = mock
+        .client()
+        .beta()
+        .messages()
+        .create_stream(beta_params())
+        .accumulate()
+        .await
+        .unwrap();
+    read.try_next().await.unwrap().unwrap();
+    let snapshot = read.message_so_far().unwrap();
+    assert_eq!(snapshot.request_id(), Some("req_1"));
+    assert_eq!(snapshot.request_workspace_id(), Some("wrkspc_1"));
+
+    let mut broken = stream(then_reset(frames(&hello()[..3]))).await;
+    while let Ok(Some(_)) = broken.try_next().await {}
+    assert_eq!(broken.message_so_far().unwrap().request_id(), Some("req_1"));
 }
 
 #[tokio::test]

@@ -78,6 +78,10 @@ impl<E: MessageEvent> MessageAccumulator<E> {
         self.message.as_ref()
     }
 
+    pub(super) fn message_so_far_mut(&mut self) -> Option<&mut E::Message> {
+        self.message.as_mut()
+    }
+
     /// Returns the complete message.
     ///
     /// # Errors
