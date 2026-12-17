@@ -218,6 +218,33 @@ async fn the_error_for_a_missing_output_has_the_request_id() {
 }
 
 #[tokio::test]
+async fn the_incomplete_output_error_has_the_request_id() {
+    let mut reply = reply("msg_1", "end_turn", [text_block("{")]);
+    reply["stop_reason"] = Value::Null;
+    for beta in [false, true] {
+        let (client, _) = client(&reply);
+        let error: Error = if beta {
+            let parsed = client
+                .beta()
+                .messages()
+                .parse::<Order>(beta_params())
+                .await
+                .unwrap();
+            parsed.parsed_output.unwrap_err().into()
+        } else {
+            let parsed = client.messages().parse::<Order>(params()).await.unwrap();
+            parsed.parsed_output.unwrap_err().into()
+        };
+        assert!(matches!(error, Error::Other(_)), "{error:?}");
+        assert_eq!(error.request_id(), Some("req_1"));
+        assert!(
+            error.to_string().ends_with("(request_id: req_1)"),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_output_that_does_not_parse_is_the_same_error_everywhere() {
     let mock = MockHttpClient::new();
     for _ in 0..3 {
