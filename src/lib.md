@@ -88,7 +88,7 @@ The crate logs through [`tracing`](https://docs.rs/tracing) and prints nothing u
 
 | Target | Logs |
 | --- | --- |
-| `anthropic::http` | Retries (`info`), and each request and response with its headers (`debug`). Request header values are redacted, except for a few safe ones. |
+| `anthropic::http` | Retries (`info`). A 401 response to a request with a streamed body, which cannot be sent again, so the call fails (`warn`, once per process). Each request, response and failed call, with its headers (`debug`). Request header values are redacted, except for a few safe ones. |
 | `anthropic::http::body` | Request bodies, and response bodies that are not streamed (`trace`). Known secret fields of JSON are redacted, but prompts and personal data are not. To log everything else, use the filter `info,anthropic=trace,anthropic::http::body=off`. |
 | `anthropic` | Deprecated models and thinking settings (`warn`), lists that end early (`warn`), invalid response fields that did not fail the call (`info`), and a missing tracer provider (`debug`). |
 | `anthropic::credentials` | Failures to refresh a token, credentials that hide others, and unknown settings in profiles. |
