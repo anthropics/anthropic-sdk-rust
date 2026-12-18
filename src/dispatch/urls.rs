@@ -64,9 +64,18 @@ pub(crate) fn split_off_query(base_url: &mut String) -> String {
 /// Validates the base URL and returns it without query and fragment. `source` names the setting in
 /// error messages.
 pub(crate) fn validate_base_url(base_url: &str, source: &str) -> Result<url::Url, ConfigError> {
+    validate_base_url_with_original(base_url, source, base_url)
+}
+
+/// Validates the effective base URL and uses the original URL in redacted errors.
+pub(crate) fn validate_base_url_with_original(
+    base_url: &str,
+    source: &str,
+    original: &str,
+) -> Result<url::Url, ConfigError> {
     let invalid_base = |reason: &str| {
         ConfigError::invalid_url(
-            &escape_controls(redacted_url(base_url)),
+            &escape_controls(redacted_url(original)),
             &format!("{source} {reason}"),
         )
     };

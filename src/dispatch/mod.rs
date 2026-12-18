@@ -61,6 +61,8 @@ pub(crate) use request::{RequestParts, StreamKind};
 pub(crate) use retries::backoff;
 pub(crate) use retries::{server_delay, should_retry};
 pub(crate) use tokens::names_credentials;
+#[cfg(feature = "vertex-no-google-auth")]
+pub(crate) use urls::validate_base_url_with_original;
 pub(crate) use urls::{
     base_origin, host_of, is_loopback, redacted_target, resolve_url, split_off_query,
     validate_base_url,
