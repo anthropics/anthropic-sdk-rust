@@ -48,6 +48,8 @@ async fn a_request_over_the_limit_of_its_model_requires_streaming() {
     for (model, limit) in [
         ("claude-opus-5-5", 21_333),
         ("anthropic.claude-opus-4-1-20250805-v1:0", 8192),
+        ("claude-opus-4-1@20250805", 8192),
+        ("claude-opus-4@20250514", 8192),
     ] {
         let create = |max_tokens| client.messages().create(with_max_tokens(model, max_tokens));
         let beta_create = |max_tokens| {
