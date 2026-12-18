@@ -159,6 +159,8 @@ const _: () = {
     assert_shared::<transport::SharedHttpClient>();
     assert_shared::<transport::SharedAsyncSleep>();
     assert_shared::<transport::TransportError>();
+    assert_shared::<types::beta::messages::BetaToolRunner>();
+    assert_shared::<types::beta::messages::BetaRunnableTool>();
 };
 
 // The README's examples are doc tests.

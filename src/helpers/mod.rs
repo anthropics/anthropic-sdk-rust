@@ -3,6 +3,7 @@
 
 //! Helpers built on the API methods.
 
+pub(crate) mod beta;
 mod conversions;
 pub(crate) mod internal;
 pub mod json_schema;
