@@ -18,8 +18,11 @@ pub(super) const TOKEN_LIST_HEADERS: &[(&str, &str)] = &[("anthropic-beta", "oau
 const MAX_NONSTREAMING_TOKENS: i64 = 21_333;
 
 /// Lower cut-offs for these models.
-const MODEL_NONSTREAMING_TOKENS: &[(&str, i64)] =
-    &[("anthropic.claude-opus-4-1-20250805-v1:0", 8192)];
+const MODEL_NONSTREAMING_TOKENS: &[(&str, i64)] = &[
+    ("claude-opus-4@20250514", 8192),
+    ("anthropic.claude-opus-4-1-20250805-v1:0", 8192),
+    ("claude-opus-4-1@20250805", 8192),
+];
 
 /// Fails if `max_tokens` of a request to create a message is too high. The check is skipped if `timeout`
 /// is set (see `chosen_timeout`), or if the request asks for a stream.

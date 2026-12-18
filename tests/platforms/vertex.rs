@@ -226,6 +226,23 @@ async fn a_streamed_message_body_is_rewritten_too() {
 }
 
 #[tokio::test]
+async fn a_long_request_to_an_opus_4_model_requires_streaming() {
+    for model in ["claude-opus-4@20250514", "claude-opus-4-1@20250805"] {
+        let (client, mock) = build(builder());
+        let params = hello(model).max_tokens(8193);
+        let error = client.messages().create(params).await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                CallError::Request(RequestError::StreamingRequired { .. })
+            ),
+            "{model}: {error:?}"
+        );
+        assert!(mock.requests().is_empty(), "{model}");
+    }
+}
+
+#[tokio::test]
 async fn a_body_without_an_object_is_refused_only_if_the_model_is_needed() {
     let (client, mock) = build(builder());
     let call = client.post::<Value>("/v1/messages").json_body(&[1]);
