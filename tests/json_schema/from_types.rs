@@ -281,3 +281,59 @@ fn a_recursive_output_refers_to_the_root() {
     assert_eq!(parent["anyOf"][0], json!({ "$ref": "#" }));
     assert_eq!(schema.get("$defs"), None);
 }
+
+#[test]
+fn a_cyclic_newtype_terminates() {
+    #[derive(JsonSchema)]
+    struct Loop(Box<Loop>);
+
+    #[derive(JsonSchema)]
+    struct A(Box<B>);
+
+    #[derive(JsonSchema)]
+    struct B(Box<A>);
+
+    for tool in [
+        json!(Tool::for_type::<Loop>("loop")),
+        json!(BetaTool::for_type::<Loop>("loop")),
+        json!(Tool::strict_for_type::<Loop>("loop")),
+        json!(BetaTool::strict_for_type::<Loop>("loop")),
+        json!(Tool::for_type::<A>("mutual")),
+        json!(BetaTool::for_type::<A>("mutual")),
+        json!(Tool::strict_for_type::<A>("mutual")),
+        json!(BetaTool::strict_for_type::<A>("mutual")),
+    ] {
+        assert!(tool["input_schema"].is_object(), "{tool}");
+    }
+    assert!(output_schema::<Loop>().is_object());
+    assert!(output_schema::<A>().is_object());
+}
+
+#[test]
+fn a_recursive_tagged_enum_terminates() {
+    #[derive(JsonSchema)]
+    #[serde(tag = "kind")]
+    enum Node {
+        Leaf { value: i32 },
+        Wrap(Box<WrapNode>),
+    }
+
+    #[derive(JsonSchema)]
+    struct WrapNode(Node);
+
+    #[derive(JsonSchema)]
+    struct Holder {
+        node: Node,
+    }
+
+    assert!(output_schema::<Node>()["anyOf"].is_array());
+    assert!(output_schema::<Holder>()["$defs"]["Node"]["anyOf"].is_array());
+    for tool in [
+        json!(Tool::strict_for_type::<Node>("node")),
+        json!(BetaTool::strict_for_type::<Node>("node")),
+        json!(Tool::strict_for_type::<Holder>("hold")),
+        json!(BetaTool::strict_for_type::<Holder>("hold")),
+    ] {
+        assert!(tool["input_schema"].is_object(), "{tool}");
+    }
+}

@@ -6,7 +6,7 @@
 use schemars::{
     JsonSchema, Schema,
     generate::SchemaSettings,
-    transform::{RecursiveTransform, Transform},
+    transform::{RecursiveTransform, Transform, transform_subschemas},
 };
 use serde_json::{Map, Value};
 
@@ -99,7 +99,7 @@ fn input_schema<T: JsonSchema>() -> Schema {
     }
     // A newtype struct is a `$ref`, and the API rejects a strict tool with `type` beside it.
     let root = schema.clone();
-    resolve_ref(schema.ensure_object(), &root);
+    resolve_ref(schema.ensure_object(), &root, &mut Vec::new());
     // A unit struct is `null`, but the API only accepts an object, and the model sends `{}`.
     if schema.get("type").is_some_and(|kind| kind == "null") {
         schema.insert("type".into(), "object".into());
@@ -126,21 +126,43 @@ fn strict_schema<T: JsonSchema>(settings: SchemaSettings) -> Value {
 
 fn strict(mut schema: Schema) -> Value {
     let root = schema.clone();
-    RecursiveTransform(|schema: &mut Schema| merge_fields(schema, &root)).transform(&mut schema);
+    MergeFields {
+        root: &root,
+        seen: Vec::new(),
+    }
+    .transform(&mut schema);
     transform(schema.into())
+}
+
+/// Tracks resolved `$ref` targets along the current path so recursive schemas terminate.
+struct MergeFields<'a> {
+    root: &'a Schema,
+    seen: Vec<String>,
+}
+
+impl Transform for MergeFields<'_> {
+    fn transform(&mut self, schema: &mut Schema) {
+        let saved = self.seen.len();
+        merge_fields(schema, self.root, &mut self.seen);
+        transform_subschemas(self, schema);
+        self.seen.truncate(saved);
+    }
 }
 
 /// Moves the fields beside a `$ref` or beside variants into them, because the API rejects both.
 /// Derived schemas have the first for a struct in a tagged enum, and the second for an enum with
 /// `#[serde(flatten)]`.
-fn merge_fields(schema: &mut Schema, root: &Schema) {
+fn merge_fields(schema: &mut Schema, root: &Schema, seen: &mut Vec<String>) {
     let Some(schema) = schema.as_object_mut() else {
         return;
     };
     if !schema.contains_key("properties") {
         return;
     }
-    resolve_ref(schema, root);
+    resolve_ref(schema, root, seen);
+    if schema.contains_key("$ref") {
+        return;
+    }
     let keys = ["anyOf", "oneOf"];
     let Some(variants) = keys.into_iter().find(|key| schema.contains_key(*key)) else {
         return;
@@ -157,11 +179,18 @@ fn merge_fields(schema: &mut Schema, root: &Schema) {
     }
 }
 
-fn resolve_ref(schema: &mut Map<String, Value>, root: &Schema) {
-    while let Some(definition) = schema
-        .get("$ref")
-        .and_then(|path| root.pointer(path.as_str()?.strip_prefix('#')?))
-    {
+fn resolve_ref(schema: &mut Map<String, Value>, root: &Schema, seen: &mut Vec<String>) {
+    while let Some(path) = schema.get("$ref").and_then(Value::as_str) {
+        if seen.iter().any(|visited| visited == path) {
+            break;
+        }
+        let Some(definition) = path
+            .strip_prefix('#')
+            .and_then(|pointer| root.pointer(pointer))
+        else {
+            break;
+        };
+        seen.push(path.to_owned());
         schema.remove("$ref");
         add_keywords(schema, definition);
     }
