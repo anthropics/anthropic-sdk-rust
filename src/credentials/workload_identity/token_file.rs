@@ -12,7 +12,7 @@ use std::{
 use super::{WorkloadIdentity, exchange::is_unauthorized};
 use crate::credentials::{
     AccessToken, SignInError, TokenRequest,
-    profiles::{StoredCredentials, saved_elsewhere},
+    profiles::{self, StoredCredentials, saved_elsewhere},
     token_endpoint,
 };
 
@@ -73,11 +73,16 @@ impl WorkloadIdentity {
             }
             token => token?,
         };
-        // A token that expired while its exchange was paused must not replace a newer one.
+        let lock = profiles::lock(&cache.path, &request.client().async_sleep()).await;
+        // A token that expired while its exchange was paused, or while the lock was awaited, must
+        // not replace a newer one, and no token may replace a login that was saved meanwhile.
         if token.remaining().is_some_and(|left| !left.is_zero())
             && let Some(now) = cache.load(&base_url)
-            && let Err(error) =
-                StoredCredentials::exchanged(&token, &workload, now).save(&cache.path)
+            && let Err(error) = StoredCredentials::exchanged(&token, &workload, now).save_if(
+                &cache.path,
+                &lock,
+                || Ok(cache.load(&base_url).is_some()),
+            )
         {
             tracing::warn!(
                 target: "anthropic::credentials",

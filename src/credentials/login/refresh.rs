@@ -148,24 +148,35 @@ impl Login {
             },
         };
         let issued = token_endpoint::exchange(&client, &self.base_url, &grant).await?;
-        // Do not await before the save: if the future were dropped at an await, the new tokens
-        // would be lost.
-        self.save(Refreshed {
+        // The new tokens wait in `unsaved`, so that they are not lost if this future is dropped
+        // while it waits for the file's lock.
+        *self.unsaved() = Some(Refreshed {
             spent: stored.refresh_token().to_owned(),
             credentials: stored.with_new_token(&issued.token, issued.refresh_token),
-        })?;
+        });
+        self.save_unsaved(&client).await?;
         Ok(issued.token)
     }
 
-    /// Saves a refreshed login, unless the file was removed or no longer has the refresh token that
-    /// was used (the user logged out or in again, or another program refreshed the login).
-    pub(super) fn save(&self, refreshed: Refreshed) -> Result<(), SignInError> {
+    /// Saves the refreshed login in `unsaved`, unless the file was removed or no longer has the
+    /// refresh token that was used (the user logged out or in again, or another program refreshed
+    /// the login).
+    pub(super) async fn save_unsaved(&self, client: &Client) -> Result<(), SignInError> {
+        let is_unsaved = self.unsaved().is_some();
+        if !is_unsaved {
+            return Ok(());
+        }
         let file = self.real_file();
-        let saved = match StoredCredentials::load(&file) {
-            Ok(now) if now.refresh_token() == refreshed.spent => refreshed.credentials.save(&file),
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
+        let lock = profiles::lock(&file, &client.async_sleep()).await;
+        let Some(refreshed) = self.unsaved().take() else {
+            return Ok(());
         };
+        let unchanged = || match StoredCredentials::load(&file) {
+            Ok(now) => Ok(now.refresh_token() == refreshed.spent),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        };
+        let saved = refreshed.credentials.save_if(&file, &lock, unchanged);
         saved.map_err(|error| {
             *self.unsaved() = Some(refreshed);
             // No request may be left to return the error.

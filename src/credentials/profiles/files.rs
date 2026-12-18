@@ -7,9 +7,13 @@ use std::{
     fs,
     io::{self, Read as _, Seek as _, Write as _},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use crate::credentials::with_path;
+use crate::{credentials::with_path, transport::AsyncSleep};
+
+/// How long a program waits for the lock of a file that another program holds.
+const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// Who may read a file.
 #[derive(Clone, Copy)]
@@ -70,15 +74,77 @@ fn check_permissions(_: &fs::File, _: &Path, _: Access) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes a file atomically, for its owner alone. A symlink is replaced, because it could point
-/// at any file. A caller that has read the target as credentials passes the target's path.
-pub(super) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    AtomicWrite::new(path)
-        .and_then(|pending| pending.commit(bytes))
-        .map_err(|error| with_path(error, "write", path))
+/// Writes a file atomically, for its owner alone, if `unchanged` returns true. A symlink is
+/// replaced, because it could point at any file. A caller that has read the target as
+/// credentials passes the target's path, and the result of [`lock()`] for it.
+pub(super) fn write_if(
+    path: &Path,
+    bytes: &[u8],
+    _lock: &Lock,
+    unchanged: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<()> {
+    let failed = |error| with_path(error, "write", path);
+    let pending = AtomicWrite::new(path)
+        .and_then(|mut pending| {
+            pending.file.write_all(bytes)?;
+            pending.file.sync_all()?;
+            Ok(pending)
+        })
+        .map_err(failed)?;
+    // The check comes last, so that a program that takes no lock has little time to change the
+    // file before it is replaced.
+    if unchanged()? {
+        pending.commit(bytes).map_err(failed)?;
+    }
+    Ok(())
 }
 
-/// Checks that [`write()`] can be expected to succeed.
+/// The lock that programs hold while they check and change a file: an exclusive lock on the file
+/// `<path>.lock`. It is empty if that file could not be locked.
+pub(in crate::credentials) struct Lock {
+    _file: Option<fs::File>,
+}
+
+/// Takes the lock of `path`. If another program holds it, waits up to [`LOCK_WAIT`] in all.
+pub(in crate::credentials) async fn lock(path: &Path, sleep: &impl AsyncSleep) -> Lock {
+    let mut waited = Duration::ZERO;
+    let locked = async {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".lock");
+        let mut file = fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+
+            file.mode(0o600);
+        }
+        create_dir(path)?;
+        let file = file.write(true).create(true).truncate(false).open(name)?;
+        let mut wait = Duration::from_millis(1);
+        loop {
+            match file.try_lock().map_err(io::Error::from) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock && waited < LOCK_WAIT => {
+                    sleep.sleep(wait).await;
+                    waited += wait;
+                    wait = (wait * 2).min(Duration::from_millis(250));
+                }
+                locked => break locked.map(|()| file),
+            }
+        }
+    };
+    let locked = locked.await.inspect_err(|error| {
+        tracing::debug!(
+            target: "anthropic::credentials",
+            %error,
+            path = %path.display(),
+            waited_ms = waited.as_millis(),
+            "could not lock the credentials file, so it is written without the lock"
+        );
+    });
+    Lock { _file: locked.ok() }
+}
+
+/// Checks that [`write_if()`] can be expected to succeed.
 pub(in crate::credentials) fn check_writable(path: &Path) -> io::Result<()> {
     // A file can be mounted read-only in a writable directory.
     match fs::OpenOptions::new().write(true).open(path) {
@@ -105,16 +171,14 @@ impl AtomicWrite {
             path.file_name().unwrap_or_default().to_string_lossy(),
             crate::random::u64()
         ));
-        let mut dir = fs::DirBuilder::new();
         let mut file = fs::OpenOptions::new();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+            use std::os::unix::fs::OpenOptionsExt as _;
 
-            dir.mode(0o700);
             file.mode(0o600);
         }
-        dir.recursive(true).create(parent(&path))?;
+        create_dir(&path)?;
         let file = file.write(true).create_new(true).open(&temporary)?;
         Ok(Self {
             path,
@@ -123,9 +187,8 @@ impl AtomicWrite {
         })
     }
 
-    fn commit(mut self, bytes: &[u8]) -> io::Result<()> {
-        self.file.write_all(bytes)?;
-        self.file.sync_all()?;
+    /// Replaces the file with the temporary file, to which the caller has written `bytes`.
+    fn commit(self, bytes: &[u8]) -> io::Result<()> {
         match fs::rename(&self.temporary, &self.path) {
             // A bind-mounted file cannot be replaced, so it is written in place.
             Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
@@ -158,6 +221,18 @@ impl Drop for AtomicWrite {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.temporary);
     }
+}
+
+/// Creates the directory of `path`, for its owner alone, unless there is one.
+fn create_dir(path: &Path) -> io::Result<()> {
+    let mut dir = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        dir.mode(0o700);
+    }
+    dir.recursive(true).create(parent(path))
 }
 
 fn overwrite(file: &mut fs::File, bytes: &[u8]) -> io::Result<()> {

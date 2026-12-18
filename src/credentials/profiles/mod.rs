@@ -26,7 +26,7 @@ pub use config::{
     UserOAuth,
 };
 pub use dir::ConfigDir;
-pub(super) use files::check_writable;
+pub(super) use files::{check_writable, lock};
 pub(super) use stored::{StoredCredentials, saved_elsewhere};
 
 /// The format version of profile files and credentials files.

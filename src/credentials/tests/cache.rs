@@ -140,6 +140,39 @@ async fn a_workload_profile_replaces_an_unusable_token() {
 }
 
 #[tokio::test]
+async fn a_token_does_not_replace_a_login_that_is_saved_under_the_lock() {
+    let store = Arc::new(Store::new());
+    let mock = MockHttpClient::new();
+    store.workload(json!({}));
+    let client = client_beside_lock_holder(&store, &mock, |store| {
+        store.tokens("of a login", "refresh-1", 3600);
+    });
+    issue(&mock, "issued");
+    answer(&mock);
+    ask(&client).await.expect("an answer");
+    assert_eq!(last_token(&mock).as_deref(), Some("issued"));
+    assert_eq!(store.credentials()["refresh_token"], "refresh-1");
+}
+
+#[tokio::test]
+async fn a_token_that_expires_while_the_lock_is_awaited_does_not_replace_a_newer_one() {
+    let store = Arc::new(Store::new());
+    let mock = MockHttpClient::new();
+    store.workload(json!({}));
+    let newer = json!({ "access_token": "newer", "expires_at": in_seconds(1000) });
+    let client = client_beside_lock_holder(&store, &mock, move |store| {
+        std::thread::sleep(Duration::from_secs(1));
+        store.write("credentials/default.json", newer);
+    });
+    let issued = json!({ "token_type": "Bearer", "access_token": "issued", "expires_in": 1 });
+    mock.push_json(200, issued.to_string());
+    answer(&mock);
+    ask(&client).await.expect("an answer");
+    assert_eq!(last_token(&mock).as_deref(), Some("issued"));
+    assert_eq!(store.credentials()["access_token"], "newer");
+}
+
+#[tokio::test]
 async fn a_workload_profile_caches_its_token_at_its_credentials_path() {
     let store = Store::new();
     let mock = MockHttpClient::new();
