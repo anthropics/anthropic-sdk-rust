@@ -84,12 +84,12 @@ fn check(
         let refs = [refs, &[reference]].concat();
         check(value, definition, path, root, &refs)?;
     }
+    for subschema in schema["allOf"].as_array().into_iter().flatten() {
+        check(value, subschema, path, root, refs)?;
+    }
     for key in ["anyOf", "oneOf"] {
         let variants = schema[key].as_array().into_iter().flatten();
-        let mut fitting = variants.filter(|variant| {
-            may_fit(value, variant)
-                && definition(variant, root).is_none_or(|definition| may_fit(value, definition))
-        });
+        let mut fitting = variants.filter(|variant| may_fit(value, variant, root, refs));
         // If several variants may fit, the one that `T` chose is unknown.
         if let (Some(variant), None) = (fitting.next(), fitting.next()) {
             check(value, variant, path, root, refs)?;
@@ -149,7 +149,7 @@ fn compare(a: &Number, b: &Number) -> Option<Ordering> {
 }
 
 /// Whether the value can be of this variant, going by its type, its tag and its required fields.
-fn may_fit(value: &Value, schema: &Value) -> bool {
+fn may_fit(value: &Value, schema: &Value, root: &Value, refs: &[&str]) -> bool {
     let is_of = |name: &Value| match value {
         Value::Null => name == "null",
         Value::Bool(_) => name == "boolean",
@@ -165,12 +165,23 @@ fn may_fit(value: &Value, schema: &Value) -> bool {
     };
     let mut required = schema["required"].as_array().into_iter().flatten();
     let mut properties = schema["properties"].as_object().into_iter().flatten();
+    let mut all_of = schema["allOf"].as_array().into_iter().flatten();
+    let fits_ref = schema["$ref"]
+        .as_str()
+        .filter(|reference| !refs.contains(reference))
+        .and_then(|reference| Some((reference, definition(schema, root)?)))
+        .is_none_or(|(reference, definition)| {
+            let refs = [refs, &[reference]].concat();
+            may_fit(value, definition, root, &refs)
+        });
     has_type
         && required.all(|name| value.get(name.as_str().unwrap_or_default()).is_some())
         && properties.all(|(name, property)| match property.get("const") {
             Some(tag) => value.get(name).is_none_or(|value| value == tag),
             None => true,
         })
+        && all_of.all(|subschema| may_fit(value, subschema, root, refs))
+        && fits_ref
 }
 
 fn definition<'a>(schema: &Value, root: &'a Value) -> Option<&'a Value> {

@@ -89,6 +89,36 @@ struct Unsigned {
     cents: i64,
 }
 
+#[derive(Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum Choice {
+    First(WrappedCount),
+    Second(WrappedLabel),
+}
+
+#[derive(Debug, PartialEq, Deserialize, JsonSchema)]
+struct WrappedCount(LimitedCount);
+
+#[derive(Debug, PartialEq, Deserialize, JsonSchema)]
+struct LimitedCount {
+    #[schemars(range(max = 5))]
+    count: u32,
+}
+
+#[derive(Debug, PartialEq, Deserialize, JsonSchema)]
+struct WrappedLabel(Label);
+
+#[derive(Debug, PartialEq, Deserialize, JsonSchema)]
+struct Label {
+    label: String,
+}
+
+#[derive(Debug, PartialEq, Deserialize, JsonSchema)]
+#[schemars(extend("allOf" = [{ "properties": { "count": { "maximum": 5 } } }]))]
+struct Combined {
+    count: u32,
+}
+
 /// Parses an output that matches its type, apart from the limits.
 async fn parse<T>(output: impl Display) -> Result<T, String>
 where
@@ -240,6 +270,30 @@ async fn an_enum_is_checked_only_if_one_variant_may_fit() {
 async fn a_type_that_wraps_itself_does_not_overflow_the_stack() {
     let output = parse(json!({ "old": 1 })).await;
     assert_eq!(output, Ok(Wrapped::Named { new: 1 }));
+}
+
+#[tokio::test]
+async fn an_untagged_enum_checks_limits_behind_chained_references() {
+    let error = parse::<Choice>(json!({ "count": 99 })).await.unwrap_err();
+    assert!(error.ends_with("`count` must be at most 5, not 99"));
+    assert_eq!(
+        parse(json!({ "count": 5 })).await,
+        Ok(Choice::First(WrappedCount(LimitedCount { count: 5 })))
+    );
+    assert_eq!(
+        parse(json!({ "label": "ok" })).await,
+        Ok(Choice::Second(WrappedLabel(Label { label: "ok".into() })))
+    );
+}
+
+#[tokio::test]
+async fn a_limit_in_all_of_is_checked() {
+    let error = parse::<Combined>(json!({ "count": 6 })).await.unwrap_err();
+    assert!(error.ends_with("`count` must be at most 5, not 6"));
+    assert_eq!(
+        parse(json!({ "count": 5 })).await,
+        Ok(Combined { count: 5 })
+    );
 }
 
 #[tokio::test]
