@@ -11,7 +11,7 @@ use crate::{
     types::{
         Reply,
         messages::{
-            ContentBlock as Block, ContentBlockDelta as Delta, Message, MessageStreamEvent,
+            ContentBlock as Block, ContentBlockDelta as Delta, Message, MessageStreamEvent, Model,
         },
     },
     wire::{self, Wire},
@@ -159,7 +159,13 @@ impl Apply for MessageStreamEvent {
             return Some(());
         };
         match self {
-            Self::ContentBlockStart(event) => message.content.push(retype(&event.content_block)),
+            Self::ContentBlockStart(event) => {
+                let block = retype(&event.content_block);
+                if let Some(model) = fallback_model(&block) {
+                    message.model = model;
+                }
+                message.content.push(block);
+            }
             Self::ContentBlockDelta(event) => {
                 match (block_at(&mut message.content, event.index)?, &event.delta) {
                     (Block::Text(block), Delta::Text(delta)) => block.text.push_str(&delta.text),
@@ -199,6 +205,18 @@ impl Apply for MessageStreamEvent {
         }
         Some(())
     }
+}
+
+/// The model that the content after a `fallback` block comes from, which these types keep as an
+/// unknown block.
+fn fallback_model(block: &Block) -> Option<Model> {
+    let Block::Unknown(unknown) = block else {
+        return None;
+    };
+    if block.kind() != "fallback" {
+        return None;
+    }
+    Some(Model::from(unknown.as_json()["to"]["model"].as_str()?))
 }
 
 fn set_input(block: &mut Block, input: Value) {

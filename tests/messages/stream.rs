@@ -159,6 +159,49 @@ async fn an_error_after_the_last_event_is_not_hidden() {
 }
 
 #[tokio::test]
+async fn a_fallback_block_names_the_model_that_continues() {
+    let events = [
+        start(),
+        block(0, json!({ "type": "text", "text": "" })),
+        text(0, "I won't."),
+        stop_block(0),
+        block(1, fallback("claude-opus-5-5", "claude-sonnet-5")),
+        stop_block(1),
+        block(2, json!({ "type": "text", "text": "" })),
+        text(2, "Here."),
+        stop_block(2),
+        end("end_turn"),
+        stop(),
+    ];
+    let mock = MockHttpClient::new();
+    for _ in 0..2 {
+        mock.push_response(event_stream(frames(&events)));
+    }
+    let client = mock.client();
+    let stable = client.messages().create_stream(params()).accumulate();
+    let beta = client.beta().messages().create_stream(beta_params());
+    let mut stable = stable.await.unwrap();
+    let mut beta = beta.accumulate().await.unwrap();
+
+    // The `fallback` block is the last event that arrived.
+    for _ in 0..5 {
+        stable.try_next().await.unwrap().expect("an event");
+        beta.try_next().await.unwrap().expect("an event");
+    }
+    let continuing = "claude-sonnet-5";
+    assert_eq!(stable.message_so_far().unwrap().model.as_str(), continuing);
+    assert_eq!(beta.message_so_far().unwrap().model.as_str(), continuing);
+    assert_eq!(
+        stable.final_message().await.unwrap().model.as_str(),
+        continuing
+    );
+    assert_eq!(
+        beta.final_message().await.unwrap().model.as_str(),
+        continuing
+    );
+}
+
+#[tokio::test]
 async fn a_message_with_a_missing_block_is_an_error() {
     let mut events = hello();
     events.remove(1);
