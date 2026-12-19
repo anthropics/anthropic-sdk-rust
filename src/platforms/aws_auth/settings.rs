@@ -24,6 +24,8 @@ pub(super) struct AwsSettings {
     /// Used if no other region was set.
     profile_region: Option<String>,
     pub(super) use_fips: Option<bool>,
+    /// Whether `use_fips` came from `sdk_config`, rather than from an earlier lookup.
+    pub(super) use_fips_was_set: bool,
     pub(super) identity: Identity,
     /// Whether `auth` was called on this builder, not on the builder of a copied client.
     auth_was_called: bool,
@@ -135,6 +137,9 @@ impl AwsSettings {
     fn with_env(&self, service: &Service, context: &BuildContext<'_>) -> Result<Self, ConfigError> {
         let mut settings = self.clone();
         settings.auth_was_called = false;
+        if !self.use_fips_was_set {
+            settings.use_fips = None;
+        }
         if self.reads_env() {
             let variables = ["AWS_REGION", "AWS_DEFAULT_REGION"];
             settings.fallback_region = setting(self.fallback_region.as_deref(), &variables);
@@ -167,7 +172,7 @@ impl AwsSettings {
             }
             Identity::Finds(profile) => {
                 // The error asks for `base_url`, so it must not come back once that is set.
-                if self.reads_env() && settings.use_fips.is_none() && context.base_url.is_none() {
+                if !self.ignores_env && settings.use_fips.is_none() && context.base_url.is_none() {
                     settings.use_fips = lookup::use_fips(profile.as_deref())?;
                 }
                 if let Some(region) = settings.region() {

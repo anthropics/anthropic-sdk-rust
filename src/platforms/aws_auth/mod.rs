@@ -106,6 +106,7 @@ where
             self.platform.settings.fallback_region = Some(region);
         }
         self.platform.settings.use_fips = config.use_fips();
+        self.platform.settings.use_fips_was_set = true;
         if let Some(provider) = config.credentials_provider() {
             self = self.auth(Auth::Provider(provider));
         }
