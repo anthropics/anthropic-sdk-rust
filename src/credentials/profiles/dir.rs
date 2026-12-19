@@ -111,9 +111,19 @@ impl ConfigDir {
         };
         let text = files::read_text(&path, Access::All)?;
         let Object(entries) = crate::wire::parse(&text).map_err(invalid)?;
-        let mut config = ProfileConfig::deserialize(Value::Object(entries)).map_err(invalid)?;
-        super::check_version(config.version.as_deref())
-            .map_err(|error| with_path(error, "read the profile", &path))?;
+        let profile = Value::Object(entries);
+        // A file of a later version may not have the shape of a profile of this one.
+        let checked = match &profile["version"] {
+            version @ (Value::Null | Value::String(_) | Value::Number(_)) => {
+                super::check_version(version)
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "its version is neither a string nor a number",
+            )),
+        };
+        checked.map_err(|error| with_path(error, "read the profile", &path))?;
+        let mut config = ProfileConfig::deserialize(profile).map_err(invalid)?;
         config.default_login_path = Some(self.file("credentials", name)?);
         config.path = Some(path);
         Ok(config)

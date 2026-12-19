@@ -58,8 +58,7 @@ impl StoredCredentials {
         let invalid = |_| refused(io::ErrorKind::InvalidData, "is not a credentials file");
         let stored: Value =
             crate::wire::from_slice(&files::read(path, Access::Owner)?).map_err(invalid)?;
-        let number = stored["version"].as_number().map(ToString::to_string);
-        super::check_version(stored["version"].as_str().or(number.as_deref()))
+        super::check_version(&stored["version"])
             .map_err(|error| with_path(error, "read the credentials in", path))?;
         match stored["type"].as_str() {
             None | Some(TYPE | LEGACY_TYPE) => Self::deserialize(stored).map_err(invalid),

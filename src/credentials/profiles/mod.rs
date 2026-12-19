@@ -21,6 +21,8 @@ mod stored;
 
 use std::io;
 
+use serde_json::Value;
+
 pub use config::{
     Authentication, IdentityTokenSource, OidcFederation, ProfileConfig, UnknownAuthentication,
     UserOAuth,
@@ -32,10 +34,12 @@ pub(super) use stored::{StoredCredentials, saved_elsewhere};
 /// The format version of profile files and credentials files.
 const VERSION: &str = "1.0";
 
-/// Rejects a file of another major version. A file without a version counts as 1.0.
-fn check_version(version: Option<&str>) -> io::Result<()> {
+/// Rejects a file whose `version` entry names another major version. The entry is a string or a
+/// number, and a file without one counts as 1.0.
+fn check_version(version: &Value) -> io::Result<()> {
     let is_known = |version: &str| version.split('.').next() == VERSION.split('.').next();
-    match version {
+    let number = version.as_number().map(ToString::to_string);
+    match version.as_str().or(number.as_deref()) {
         Some(version) if !is_known(version) => Err(io::Error::new(
             io::ErrorKind::Unsupported,
             format!("its format version is {version}; this version of the SDK supports {VERSION}"),
