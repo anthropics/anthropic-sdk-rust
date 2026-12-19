@@ -159,6 +159,19 @@ async fn an_error_after_the_last_event_is_not_hidden() {
 }
 
 #[tokio::test]
+async fn a_connection_reset_after_message_stop_keeps_the_snapshot_but_fails_the_call() {
+    let mut read = stream(then_reset(frames(&hello()))).await;
+    for event in hello() {
+        assert_eq!(json!(read.try_next().await.unwrap().unwrap()), event);
+    }
+    assert_eq!(read.message_so_far().unwrap().text(), "Hello world");
+
+    let error = read.final_message().await.unwrap_err();
+    assert!(matches!(&error, StreamError::Connection(e) if e.is_incomplete_body()));
+    assert_eq!(error.request_id(), Some("req_1"));
+}
+
+#[tokio::test]
 async fn a_message_with_a_missing_block_is_an_error() {
     let mut events = hello();
     events.remove(1);
