@@ -7,7 +7,7 @@
 > As of version 0.1.0, the `anthropic` crate is developed and maintained by Anthropic, with a different API from 0.0.x. Versions 0.0.9 and below were a community-built SDK by Abdelhamid Bakhta ([@AbdelStark](https://github.com/AbdelStark)), who kindly passed on the name. We're grateful to Abdelhamid for serving the Rust community before we published ours. The community-built SDK is now archived, but you can keep using it with `anthropic = "0.0.9"`.
 
 > [!NOTE]
-> **Public beta.** This SDK is pre-release software licensed under Apache 2.0. Use of the Claude API is governed by your agreement with Anthropic.
+> **Public beta.** This SDK is pre-release software licensed under MITNC-1.0. Use of the Claude API is governed by your agreement with Anthropic.
 >
 > As we continue development, there may be breaking changes that require updates to your code.
 >
@@ -61,4 +61,4 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## License
 
-This project is licensed under the Apache License, Version 2.0. See the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT + NO CLAUDE License (MITNC-1.0). See the [LICENSE](LICENSE) file for details.
