@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.94.1"
 description = "Private derive macros of the Rust library for the Anthropic API (public beta)"
-license = "Apache-2.0"
+license = "LicenseRef-MITNC-1.0"
 repository = "https://github.com/anthropics/anthropic-sdk-rust"
 
 [lib]
