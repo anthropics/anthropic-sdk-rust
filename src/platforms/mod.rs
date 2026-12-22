@@ -40,6 +40,13 @@
 //! tokens, so the provider must cache and renew them. After status 401 the API call fails, and the
 //! provider is not told. If it returns a [retryable](crate::CallError::is_retryable) error, the
 //! request is retried.
+//!
+//! A provider that has not returned a token after two minutes is given up on, however long the
+//! request's [timeout](crate::ClientBuilder::timeout) is, and the call fails with
+//! [`RequestError::Credentials`](crate::error::RequestError::Credentials). Version 0.3.0 introduced
+//! that limit here; before it, only the request's timeout limited a provider. It is the same
+//! two-minute limit that [`ClientBuilder::credentials`](crate::ClientBuilder::credentials) documents
+//! for the sources it takes.
 
 // AWS
 #[cfg(feature = "aws")]

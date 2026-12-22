@@ -121,7 +121,9 @@ pub enum Auth {
     /// Credentials of the `google-cloud-auth` crate convert into it. Build them on a Tokio runtime
     /// that keeps running.
     ///
-    /// See [token providers](crate::platforms#token-providers) for when it is called.
+    /// See [token providers](crate::platforms#token-providers) for when it is called. A provider
+    /// that has not returned a token after two minutes is given up on, however long the request's
+    /// timeout is.
     TokenProvider(SharedCredentials),
     /// Sends no credential, for a gateway that adds its own. Default headers are still sent.
     None,
