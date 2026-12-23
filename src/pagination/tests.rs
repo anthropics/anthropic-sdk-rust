@@ -706,3 +706,29 @@ async fn a_page_lacks_its_items_only_where_the_api_allows_it() {
         assert_eq!(list(&client, scheme).await.is_ok(), is_page, "{json}");
     }
 }
+
+#[tokio::test]
+async fn dropping_try_next_between_pages_keeps_the_pending_cursor_request() -> Result<(), CallError>
+{
+    let [first, second, third] = three_pages();
+    let (client, mock) = serving([first]);
+    mock.push_handler(move |_, _| async move {
+        tokio::task::yield_now().await;
+        Ok(http::Response::new(second.to_string().into()))
+    })
+    .push_json(200, third.to_string());
+
+    let mut pages = list(&client, &BY_ID).pages();
+    assert_eq!(pages.try_next().await?.expect("a page").data, [1, 2]);
+    assert!(pages.try_next().now_or_never().is_none());
+    assert_eq!(queries(&mock), ["limit=2", "limit=2&after=2"]);
+
+    assert_eq!(pages.try_next().await?.expect("a page").data, [3, 4]);
+    assert_eq!(pages.try_next().await?.expect("a page").data, [5]);
+    assert!(pages.try_next().await?.is_none());
+    assert_eq!(
+        queries(&mock),
+        ["limit=2", "limit=2&after=2", "limit=2&after=4"]
+    );
+    Ok(())
+}
