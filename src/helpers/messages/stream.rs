@@ -82,6 +82,9 @@ impl<E: MessageEvent> MessageStream<E> {
 
     /// Reads the remaining events and returns the message.
     ///
+    /// Even after `message_stop`, this reads to the end of the stream. A later error fails the
+    /// call even if [`message_so_far`](Self::message_so_far) already contains the full text.
+    ///
     /// # Errors
     ///
     /// Fails in the same cases as [`try_next`](Self::try_next). If `try_next` has already failed, this
