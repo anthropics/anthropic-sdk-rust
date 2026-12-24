@@ -22,6 +22,7 @@ use crate::{common::logs::logged, profiles::fixtures::*};
 #[test]
 fn a_profile_deserializes_from_its_file() {
     let config: ProfileConfig = serde_json::from_value(json!({
+        "version": 2,
         "authentication": {
             "type": "oidc_federation",
             "federation_rule_id": "fdrl_1",
@@ -128,6 +129,18 @@ fn an_invalid_profile_is_invalid_data() {
 }
 
 #[test]
+fn a_version_that_is_no_string_or_number_makes_a_profile_invalid() {
+    let files = Files::new();
+    for version in [json!(true), json!(["2.0"]), json!({ "major": 2 })] {
+        let profile = json!({ "version": version, "authentication": { "type": "user_oauth" } });
+        files.write("configs/p.json", &profile.to_string());
+        let error = files.dir().load("p").expect_err("no version");
+        assert_eq!(error.kind(), ErrorKind::InvalidData, "{version}");
+        assert!(error.to_string().contains("version"), "{error}");
+    }
+}
+
+#[test]
 fn a_key_that_serde_json_reserves_makes_a_profile_invalid() {
     let files = Files::new();
     let odd = json!({ "$serde_json::private::RawValue": "1" });
@@ -169,16 +182,27 @@ fn an_invalid_profile_name_is_invalid_input() {
 fn a_profile_of_a_later_major_version_is_not_loaded() {
     let files = Files::new();
     for (version, loads) in [
-        ("1.0", true),
-        ("1.7", true),
-        ("2.0", false),
-        ("10.0", false),
+        (json!("1.0"), true),
+        (json!("1.7"), true),
+        (json!(1), true),
+        (json!("2.0"), false),
+        (json!("10.0"), false),
+        (json!(2), false),
     ] {
         let profile = json!({ "version": version, "authentication": { "type": "user_oauth" } });
         files.write("configs/work.json", &profile.to_string());
         let loaded = files.dir().load("work").map(drop);
         let expected = loads.then_some(()).ok_or(ErrorKind::Unsupported);
         assert_eq!(loaded.map_err(|error| error.kind()), expected, "{version}");
+    }
+    // A later format may not have the shape of this one.
+    for profile in [
+        json!({ "version": "2.0" }),
+        json!({ "version": 2, "authentication": "later" }),
+    ] {
+        files.write("configs/work.json", &profile.to_string());
+        let error = files.dir().load("work").expect_err("a later version");
+        assert_eq!(error.kind(), ErrorKind::Unsupported, "{profile}");
     }
 }
 
