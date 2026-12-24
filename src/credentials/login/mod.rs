@@ -40,10 +40,7 @@ pub(super) struct Login {
 
 impl Credentials for Login {
     async fn token(&self, request: TokenRequest) -> Result<AccessToken, BoxError> {
-        let unsaved = self.unsaved().take();
-        if let Some(refreshed) = unsaved {
-            self.save(refreshed)?;
-        }
+        self.save_unsaved(request.client()).await?;
         let stored = StoredCredentials::load(&self.file).map_err(|error| self.unreadable(error))?;
         let token = match (&self.client_id, stored.token()) {
             (_, None) => {
