@@ -387,9 +387,12 @@ fn error_type_in_body(body: &str) -> Option<String> {
 /// Segments are compared from the end, because `path` can be a whole URL for a list's later pages.
 fn path_ids(operation: &Operation, path: &str) -> Vec<KeyValue> {
     let path = path.split('?').next().unwrap_or_default();
+    let path = path.trim_start_matches('/');
     let route = operation.route.trim_start_matches('/');
     let segments = || route.rsplit('/').zip(path.rsplit('/'));
-    if !segments().all(|(segment, value)| segment.contains('{') || segment == value) {
+    let matches = segments().count() == route.rsplit('/').count()
+        && segments().all(|(segment, value)| segment.contains('{') || segment == value);
+    if !matches {
         return Vec::new();
     }
     let values = segments()
@@ -514,5 +517,37 @@ mod tests {
         let link = "https://api.example.test/v1/cards/a/users/c/keys?after=1";
         assert_eq!(ids(link), "card=a user=c");
         assert_eq!(ids("https://api.example.test/pages/1/of/2/keys"), "");
+    }
+
+    #[test]
+    fn shorter_paths_do_not_match_a_longer_route() {
+        let format = |operation: &Operation, path| {
+            let mut ids: Vec<_> = path_ids(operation, path)
+                .iter()
+                .map(|id| format!("{}={}", id.key, id.value))
+                .collect();
+            ids.sort();
+            ids.join(" ")
+        };
+        let nested =
+            Operation::new("list", "/cards/{card}/users/{user}/keys").path_ids(&["card", "user"]);
+        assert_eq!(format(&nested, "/keys"), "");
+        assert_eq!(format(&nested, "/users/c/keys"), "");
+        assert_eq!(format(&nested, ""), "");
+
+        let file = Operation::new("get", "/v1/files/{file_id}").path_ids(&["anthropic.file.id"]);
+        assert_eq!(format(&file, "other"), "");
+        assert_eq!(
+            format(&file, "/v1/files/file_1"),
+            "anthropic.file.id=file_1"
+        );
+
+        let rooted =
+            Operation::new("get", "/{tenant}/files/{file_id}").path_ids(&["tenant", "file"]);
+        assert_eq!(format(&rooted, "/files/file_1"), "");
+        assert_eq!(
+            format(&rooted, "/acme/files/file_1"),
+            "file=file_1 tenant=acme"
+        );
     }
 }
