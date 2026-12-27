@@ -19,7 +19,7 @@ use crate::{
     telemetry::CallSpan,
     transport::{Body, Bytes},
     types::beta::messages::{BetaMessage, BetaMessageDeltaEvent, BetaMessageStreamEvent as Event},
-    wire,
+    wire::{self, Wire},
 };
 
 pub(super) fn join(turn: Turn, mut first: RawReply) -> RawReply {
@@ -59,7 +59,7 @@ impl JoinedStream {
             };
             let event = wire::from_str(frame.data()).ok();
             let event = event.filter(|_| !frame.event().is_empty());
-            let event = event.unwrap_or_else(wire::Wire::empty);
+            let event = event.unwrap_or_else(Wire::empty);
             self.response.accumulator.push(&event);
             let message = self.response.accumulator.message_so_far();
             let (Event::MessageStop(_), Some(message)) = (&event, message) else {
@@ -93,17 +93,17 @@ impl JoinedStream {
                 let is_first = !mem::replace(&mut self.response.has_blocks, true);
                 if !is_cut || !is_first || start.content_block.kind() == "fallback" {
                     self.ready.extend(self.cut_block_stop.take());
-                    self.ready.push_back(self.to_frame(event));
+                    self.ready.push_back(self.renumber(event, frame));
                 }
             }
             Event::ContentBlockDelta(delta) if is_cut && delta.replayed == Some(true) => {}
-            Event::ContentBlockDelta(_) => self.ready.push_back(self.to_frame(event)),
+            Event::ContentBlockDelta(_) => self.ready.push_back(self.renumber(event, frame)),
             Event::ContentBlockStop(ref stop) if stop.incomplete == Some(true) => {
-                self.cut_block_stop = Some(self.to_frame(event));
+                self.cut_block_stop = Some(self.renumber(event, frame));
             }
             Event::ContentBlockStop(_) => {
                 self.cut_block_stop = None;
-                self.ready.push_back(self.to_frame(event));
+                self.ready.push_back(self.renumber(event, frame));
             }
             Event::MessageDelta(end) if end.delta.stop_reason.is_some() => {
                 self.response.end = Some(end);
@@ -142,6 +142,19 @@ impl JoinedStream {
             }
             self.ready
                 .push_back(self.to_frame(Event::MessageDelta(end)));
+        }
+    }
+
+    /// Returns `frame`, or a copy with a new index if earlier responses had content blocks. An
+    /// event with invalid fields is always copied, because the copy has a valid index.
+    fn renumber(&self, event: Event, frame: ServerSentEvent) -> ServerSentEvent {
+        if self.turn.message().content.is_empty()
+            && frame.event() == event.kind()
+            && wire::validate(event.view()).is_ok()
+        {
+            frame
+        } else {
+            self.to_frame(event)
         }
     }
 

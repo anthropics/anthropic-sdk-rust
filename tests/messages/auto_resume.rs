@@ -168,6 +168,32 @@ async fn an_event_without_a_name_is_skipped() {
 }
 
 #[tokio::test]
+async fn blocks_keep_their_bytes_unless_the_turn_resumes() {
+    let (client, api) = client();
+    let blocks = r#"event: content_block_start
+data: {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}
+
+event: content_block_delta
+data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "\u0048i"}}
+
+event: content_block_stop
+data: {"type": "content_block_stop", "index": 0}
+
+"#;
+    let body = frames(&hello()[..1]) + blocks + &frames(&hello()[5..]);
+    api.push_response(event_stream(body));
+
+    let call = client.beta().messages().create_stream(beta_params());
+    let mut stream = call.raw().await.unwrap().into_events();
+    let mut received = String::new();
+    while let Some(event) = stream.try_next().await.unwrap() {
+        received += str::from_utf8(event.as_bytes()).unwrap();
+    }
+
+    assert!(received.contains(blocks), "{received}");
+}
+
+#[tokio::test]
 async fn the_maximum_is_checked_before_the_predicate() {
     for (max_resumes, allows, expected, requests) in [
         (0, true, vec![], 1),
