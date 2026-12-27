@@ -124,7 +124,7 @@ impl Chain {
         partial: &mut Vec<Value>,
     ) -> Result<Response, CallError> {
         let Some(fallback) = self.fallback() else {
-            return self.request(self.body.clone()).await;
+            return self.request(&self.body).await;
         };
         let mut body = self.body.clone();
         patch(&mut body, &fallback.params);
@@ -158,7 +158,7 @@ impl Chain {
         }
 
         loop {
-            let response = self.request(body.clone()).await?;
+            let response = self.request(&body).await?;
             match response.status().as_u16() {
                 // The API answers 400 for a model without a fast mode.
                 400 | 429 | 529 if inherits_fast => {
@@ -184,8 +184,9 @@ impl Chain {
         self.config.fallbacks.get(self.tried.checked_sub(1)?)
     }
 
-    async fn request(&self, body: Map<String, Value>) -> Result<Response, CallError> {
-        self.run(Value::Object(body).into()).await
+    async fn request(&self, body: &Map<String, Value>) -> Result<Response, CallError> {
+        let json = serde_json::to_string(body).expect("object keys are strings");
+        self.run(json.into()).await
     }
 
     async fn run(&self, body: Body) -> Result<Response, CallError> {
