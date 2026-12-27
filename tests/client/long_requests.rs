@@ -112,6 +112,35 @@ async fn a_long_request_is_sent_as_a_stream() {
 #[tokio::test]
 async fn only_the_top_level_max_tokens_counts() {
     let (client, mock) = client();
-    let params = with_max_tokens(MODEL, 1).extra_field("nested", json!({ "max_tokens": 128_000 }));
-    sent(&mock, client.messages().create(params)).await;
+    let history = "Hi, \"max_tokens\":128000,\"max_tokens\":128000".repeat(100);
+    let nested = json!({ "a": 1, "max_tokens": 128_000 });
+    for (text, nested) in [
+        ("Hi", json!({ "max_tokens": 128_000 })),
+        ("Hi", nested.clone()),
+        (&*history, nested),
+    ] {
+        let with_nested = |max_tokens| {
+            let mut params = with_max_tokens(MODEL, max_tokens);
+            params.messages.push(MessageParam::user(text));
+            client
+                .messages()
+                .create(params.extra_field("nested", nested.clone()))
+        };
+        sent(&mock, with_nested(1)).await;
+        assert_streaming_required(with_nested(128_000).await, text);
+    }
+}
+
+#[tokio::test]
+async fn max_tokens_is_found_after_long_messages() {
+    let (client, mock) = client();
+    let create = |max_tokens| {
+        let mut params = with_max_tokens(MODEL, max_tokens);
+        params
+            .messages
+            .push(MessageParam::user("Hi, ".repeat(10_000)));
+        client.messages().create(params)
+    };
+    sent(&mock, create(21_333)).await;
+    assert_streaming_required(create(21_334).await, MODEL);
 }

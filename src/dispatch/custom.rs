@@ -4,6 +4,8 @@
 //! What this API needs beyond the generated request handling: a check that rejects a
 //! non-streaming message request whose `max_tokens` is too high.
 
+use serde_json::Value;
+
 use crate::{
     error::RequestError,
     telemetry::{Reply, Request},
@@ -30,7 +32,14 @@ pub(super) fn check(
     if request.operation.reply != Reply::Message || request.event_stream || timeout.is_some() {
         return Ok(());
     }
-    let body = request.first_fields(&["model", "max_tokens"]);
+    let body = match max_tokens_after_messages(request.bytes) {
+        Some(max_tokens) => {
+            let mut body = request.first_fields(&["model"]);
+            body["max_tokens"] = max_tokens;
+            body
+        }
+        None => request.first_fields(&["model", "max_tokens"]),
+    };
     let model = body["model"].as_str().unwrap_or_default();
     let max_tokens = body["max_tokens"].as_i64().unwrap_or_default();
     // `stream` is usually absent, so looking for it reads the whole body.
@@ -40,6 +49,27 @@ pub(super) fn check(
         ));
     }
     Ok(())
+}
+
+/// Reads `max_tokens` from the end of the body, because it is serialized after `messages`, which can
+/// be megabytes long. Returns `None` if the last quarter of the body does not have the field. Then
+/// skipping `messages` costs little.
+fn max_tokens_after_messages(body: &[u8]) -> Option<Value> {
+    const KEY: &[u8; 14] = br#","max_tokens":"#;
+
+    #[derive(serde::Deserialize)]
+    struct Rest {
+        max_tokens: Value,
+    }
+
+    // A quote inside a string is escaped, so this is a key. If it is the key of a nested object,
+    // that object ends before the body does, and the rest does not parse.
+    let end = &body[body.len() - body.len() / 4..];
+    let is_key = |window: &[u8; 14]| window[0] == KEY[0] && window == KEY;
+    let start = end.array_windows().rposition(is_key)?;
+    let rest = [b"{", &end[start + 1..]].concat();
+    let rest: Rest = serde_json::from_slice(&rest).ok()?;
+    Some(rest.max_tokens)
 }
 
 fn is_long(model: &str, max_tokens: i64) -> bool {
