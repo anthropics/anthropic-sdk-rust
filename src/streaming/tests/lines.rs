@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::streaming::lines::find_line_break;
 
 async fn collect_lines(bytes: BodyChunks) -> Vec<Result<serde_json::Value, StreamError>> {
     jsonl_stream(bytes, "req_jsonl", DEFAULT_MAX_EVENT_BYTES)
@@ -173,4 +174,18 @@ async fn a_jsonl_stream_exposes_its_envelope_and_debug_before_the_first_line() {
     let shown = format!("{stream:?}");
     assert!(shown.contains("JsonlStream"), "{shown}");
     assert!(shown.contains("req_env"), "{shown}");
+}
+
+#[test]
+fn the_first_line_break_is_found_at_any_position() {
+    // `\x0b`, `\x0e` and `\u{8a}` differ from a line break in one bit or by one.
+    let text = "ab\x0b\x0e\t\u{8a}".repeat(5);
+    for skipped in 0..=text.len() {
+        let line = &text.as_bytes()[skipped..];
+        assert_eq!(find_line_break(line), None);
+        for rest in ["\n", "\r", "\r\n", "\n\x0b\x0e\r\n\x0bab"] {
+            let bytes = [line, rest.as_bytes()].concat();
+            assert_eq!(find_line_break(&bytes), Some(line.len()), "{bytes:?}");
+        }
+    }
 }

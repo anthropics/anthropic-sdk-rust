@@ -201,6 +201,25 @@ pub(super) fn skip_bom(buffer: &mut BytesMut, at_end: bool) -> bool {
     true
 }
 
+/// Returns the position of the first LF or CR.
+pub(super) fn find_line_break(bytes: &[u8]) -> Option<usize> {
+    const ONES: u64 = u64::from_ne_bytes([1; 8]);
+    const HIGH_BITS: u64 = u64::from_ne_bytes([0x80; 8]);
+    // Sets the high bit of each zero byte, and maybe of bytes after the first one.
+    let zeros = |word: u64| word.wrapping_sub(ONES) & !word & HIGH_BITS;
+    let (words, rest) = bytes.as_chunks();
+    for (index, word) in words.iter().enumerate() {
+        let word = u64::from_le_bytes(*word);
+        let breaks =
+            zeros(word ^ (ONES * u64::from(b'\n'))) | zeros(word ^ (ONES * u64::from(b'\r')));
+        if breaks != 0 {
+            return Some(8 * index + breaks.trailing_zeros() as usize / 8);
+        }
+    }
+    let at = rest.iter().position(|byte| matches!(byte, b'\n' | b'\r'))?;
+    Some(8 * words.len() + at)
+}
+
 /// Splits off the first `at` bytes. If `at` is 1 MiB or more and the remainder is shorter than
 /// `at`, the remainder is copied to a new buffer, so that dropping the returned bytes frees the
 /// large allocation.
@@ -269,9 +288,7 @@ impl Lines {
     fn next(&mut self, at_end: bool) -> Option<Bytes> {
         self.bom_checked = self.bom_checked || skip_bom(&mut self.buffer, at_end);
         while self.bom_checked && !self.buffer.is_empty() {
-            let end = self.buffer[self.scanned..]
-                .iter()
-                .position(|byte| matches!(byte, b'\n' | b'\r'));
+            let end = find_line_break(&self.buffer[self.scanned..]);
             let line = match end {
                 Some(end) => {
                     let mut line = split_to(&mut self.buffer, self.scanned + end + 1);

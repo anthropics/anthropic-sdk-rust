@@ -15,7 +15,7 @@ use futures_util::{Stream, stream::FusedStream};
 
 use super::{
     ByteStream,
-    lines::{skip_bom, split_to, too_large},
+    lines::{find_line_break, skip_bom, split_to, too_large},
 };
 use crate::{
     call::is_api_error,
@@ -346,10 +346,7 @@ impl Frames {
         }
         loop {
             let unscanned = &self.buffer[self.scanned..];
-            let Some(end) = unscanned
-                .iter()
-                .position(|byte| matches!(byte, b'\n' | b'\r'))
-            else {
+            let Some(end) = find_line_break(unscanned) else {
                 self.scanned = self.buffer.len();
                 return None;
             };
@@ -411,7 +408,11 @@ impl<'a> Fields<'a> {
     pub(super) fn parse(frame: &'a str) -> Option<Self> {
         let mut event = None;
         let mut data = None::<Cow<'a, str>>;
-        for line in frame.split(['\n', '\r']) {
+        let mut rest = Some(frame);
+        while let Some(text) = rest {
+            let end = find_line_break(text.as_bytes());
+            let line = &text[..end.unwrap_or(text.len())];
+            rest = end.map(|end| &text[end + 1..]);
             let (name, value) = line.split_once(':').unwrap_or((line, ""));
             let value = value.strip_prefix(' ').unwrap_or(value);
             match (name, &mut data) {
