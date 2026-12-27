@@ -186,7 +186,9 @@ impl Apply for MessageStreamEvent {
                     set_input(block, parse_input(json, true));
                 }
             }
-            Self::MessageDelta(event) => apply_message_delta(message, event),
+            Self::MessageDelta(event) => {
+                apply_message_delta(message, event, |message| &mut message.content);
+            }
             Self::MessageStop(_) => {
                 // A tool call that `max_tokens` cut off has no `content_block_stop`.
                 for (index, json) in std::mem::take(&mut to.inputs) {
@@ -224,14 +226,30 @@ fn parse_input(json: String, has_stopped: bool) -> Value {
 
 /// Copies the fields of a `message_delta` event to the message. It works on the JSON, so that it
 /// includes fields that this version of the SDK does not know.
-fn apply_message_delta<M: Wire>(message: &mut M, event: &impl Wire) {
+fn apply_message_delta<M: Wire, B>(
+    message: &mut M,
+    event: &impl Wire,
+    content: fn(&mut M) -> &mut Vec<B>,
+) {
+    // The blocks can be large, so they are converted only if the event replaces them.
+    let blocks = std::mem::take(content(message));
     let mut fields = message.view().to_value();
+    if !blocks.is_empty() {
+        fields["content"].take();
+    }
     let mut event = event.view().to_value();
     event["type"].take();
     copy_fields(event["usage"].take(), &mut fields["usage"]);
     copy_fields(event["delta"].take(), &mut fields);
     copy_fields(event, &mut fields);
+    let keeps_blocks = !blocks.is_empty() && fields["content"].is_null();
+    if keeps_blocks {
+        fields["content"] = json!([]);
+    }
     *message = wire::from_value(fields);
+    if keeps_blocks {
+        *content(message) = blocks;
+    }
 }
 
 /// A null leaves a field as it is, except for `stop_reason`, `stop_sequence` and `stop_details`.

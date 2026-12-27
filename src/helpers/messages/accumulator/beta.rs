@@ -77,7 +77,9 @@ impl Apply for BetaMessageStreamEvent {
                     set_input(block, parse_input(json, true));
                 }
             }
-            Self::MessageDelta(event) => apply_message_delta(message, event),
+            Self::MessageDelta(event) => {
+                apply_message_delta(message, event, |message| &mut message.content);
+            }
             Self::MessageStop(_) => {
                 for (index, json) in std::mem::take(&mut to.inputs) {
                     let block = block_at(&mut message.content, index)?;
